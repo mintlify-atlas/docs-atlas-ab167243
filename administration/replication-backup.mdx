@@ -1,0 +1,163 @@
+---
+title: "NetBox Backup and Replication: Database and Media Files"
+description: "Back up and restore NetBox's PostgreSQL database and media files using pg_dump, and replicate a running instance to staging or DR environments."
+---
+
+A complete NetBox backup consists of two parts: the PostgreSQL database and the uploaded media directory. The database holds all of your network data, object records, change log, and user accounts. The media directory holds binary files — image attachments and custom scripts — that are stored on the filesystem rather than in the database. You need both to fully restore or replicate a NetBox instance.
+
+<Note>
+If you have configured a [remote storage backend](/administration/configuration#storages) (such as S3) for uploaded files, you do not need to archive the local media directory. Your object storage provider's own backup strategy covers those files.
+</Note>
+
+## Backing up the database
+
+NetBox uses PostgreSQL, so you back it up with the standard `pg_dump` utility. The examples below assume your database is named `netbox`; adjust the username, host, and database name to match your installation.
+
+<Steps>
+  <Step title="Export the full database">
+    Run `pg_dump` to write a complete SQL dump to a file:
+
+    ```bash
+    pg_dump --username netbox --password --host localhost netbox > netbox.sql
+    ```
+
+    This produces a plain-text SQL file you can inspect, version, or compress. For large databases, pipe through gzip:
+
+    ```bash
+    pg_dump --username netbox --password --host localhost netbox | gzip > netbox.sql.gz
+    ```
+  </Step>
+  <Step title="Exclude changelog data (optional)">
+    The `core_objectchange` table stores every object modification and can account for the majority of your database size. When replicating a production database to a development environment, exclude it to keep the dump manageable:
+
+    ```bash
+    pg_dump --username netbox --password --host localhost \
+        --exclude-table-data=core_objectchange \
+        netbox > netbox_no_changelog.sql
+    ```
+
+    The table structure is still included; only the row data is omitted.
+  </Step>
+  <Step title="Store the dump safely">
+    Copy the dump file off the NetBox server and to a location not affected by a failure of the server itself — object storage, a backup NAS, or a dedicated backup host. Automate this step with a cron job or your organization's backup tooling.
+
+    <Tip>
+    Include a datestamp in the filename (e.g., `netbox_2026-04-21.sql.gz`) so you can distinguish backups and retain multiple recovery points.
+    </Tip>
+  </Step>
+</Steps>
+
+## Restoring the database
+
+<Warning>
+The restore procedure drops and recreates the database. All existing data in the target database will be permanently destroyed. Verify you are targeting the correct host and database before proceeding.
+</Warning>
+
+<Steps>
+  <Step title="Stop the NetBox service">
+    Prevent writes to the database while you restore:
+
+    ```bash
+    sudo systemctl stop netbox netbox-rq
+    ```
+  </Step>
+  <Step title="Drop and recreate the database">
+    Connect as a PostgreSQL superuser and replace the existing database:
+
+    ```bash
+    psql -c 'DROP DATABASE netbox;'
+    psql -c 'CREATE DATABASE netbox;'
+    ```
+  </Step>
+  <Step title="Load the dump">
+    Restore the SQL dump into the fresh database:
+
+    ```bash
+    psql netbox < netbox.sql
+    ```
+
+    If your dump is gzip-compressed:
+
+    ```bash
+    gunzip -c netbox.sql.gz | psql netbox
+    ```
+  </Step>
+  <Step title="Recreate database users if needed">
+    PostgreSQL user accounts and role grants are not included in a `pg_dump` export. If you are restoring to a new server, create the `netbox` database user and grant it ownership before loading the dump, or run the PostgreSQL setup steps from the installation documentation.
+  </Step>
+  <Step title="Restart NetBox">
+    After the restore completes, start NetBox and verify it can connect to the database:
+
+    ```bash
+    sudo systemctl start netbox netbox-rq
+    ```
+  </Step>
+</Steps>
+
+## Backing up media files
+
+If you use local filesystem storage for uploaded files, archive the media directory alongside your database backup.
+
+<Steps>
+  <Step title="Archive the media directory">
+    Run this command from the root of your NetBox installation (typically `/opt/netbox`):
+
+    ```bash
+    tar -czf netbox_media.tar.gz netbox/media/
+    ```
+
+    This creates a compressed tarball of all uploaded images and attachments.
+  </Step>
+  <Step title="Store the archive">
+    Copy `netbox_media.tar.gz` to the same off-server backup destination as your database dump. Coordinate the timing of both backups so they represent the same point in time.
+  </Step>
+</Steps>
+
+### Restoring media files
+
+Extract the archive into the installation root on the target server:
+
+```bash
+tar -xf netbox_media.tar.gz
+```
+
+Ensure the extracted files are owned by the user that runs the NetBox WSGI process (typically `netbox`):
+
+```bash
+chown -R netbox:netbox /opt/netbox/netbox/media/
+```
+
+## Exporting only the schema
+
+To export the database structure without any data — useful for development reference or diff comparisons — use the `-s` flag:
+
+```bash
+pg_dump --username netbox --password --host localhost -s netbox > netbox_schema.sql
+```
+
+## Replicating to another environment
+
+Replication (e.g., copying production to staging) follows the same steps as a full backup and restore, with a few additional considerations.
+
+<CardGroup cols={2}>
+  <Card title="Use different credentials" icon="lock">
+    Create a separate PostgreSQL user for your staging instance. Do not reuse production database credentials.
+  </Card>
+  <Card title="Update configuration.py" icon="file-code">
+    On the target instance, update `DATABASES`, `REDIS`, `SECRET_KEY`, and `ALLOWED_HOSTS` to reflect the new environment's values.
+  </Card>
+  <Card title="Exclude changelog for size" icon="scissors">
+    Production changelogs can be very large. Use `--exclude-table-data=core_objectchange` to skip them and keep the replication dump lean.
+  </Card>
+  <Card title="Sync media files" icon="copy">
+    Copy `netbox_media.tar.gz` to the target and extract it, or use `rsync` to mirror the media directory directly between servers:
+
+    ```
+    rsync -avz /opt/netbox/netbox/media/ staging:/opt/netbox/netbox/media/
+    ```
+  </Card>
+</CardGroup>
+
+<Tip>
+After restoring to a development instance, run `python manage.py migrate` in case the production dump is from an older schema version. Also run `python manage.py collectstatic` to ensure static assets are up to date.
+</Tip>

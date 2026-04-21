@@ -1,0 +1,147 @@
+---
+title: "NetBox IPAM: IP Addresses, Prefixes, VRFs, and VLANs"
+description: "Track every IP address, prefix, VRF, VLAN, ASN, and FHRP group in your network with NetBox's full-featured IPAM, supporting both IPv4 and IPv6."
+---
+
+NetBox's IP address management (IPAM) feature gives you a single source of truth for all layer two and layer three addressing in your network. It supports full parity between IPv4 and IPv6, organizes prefixes into automatic hierarchies, models overlapping address space through VRFs, and ties IP resources directly to the devices and services that use them.
+
+## IP hierarchy
+
+NetBox models IP space as a five-level hierarchy. You never assign objects manually to their parent — NetBox builds the hierarchy automatically based on the numeric relationships between addresses and prefixes.
+
+| Level | Object | Description |
+|---|---|---|
+| 1 | **RIR** | Regional Internet Registry (e.g., ARIN, RIPE) or governing standard (e.g., RFC 1918) that allocated the address block |
+| 2 | **Aggregate** | Root of the hierarchy; a large block assigned to your organization by an RIR |
+| 3 | **Prefix** | A subnet nested within an aggregate or another prefix; carries a functional role and operational status |
+| 4 | **IP Range** | An arbitrary contiguous range of addresses within a prefix, commonly used for DHCP scopes |
+| 5 | **IP Address** | A single host address with a subnet mask, automatically placed under its parent prefix |
+
+A concrete example:
+
+```
+100.64.0.0/10              ← aggregate (ARIN)
+  100.64.0.0/20            ← prefix (role: Infrastructure)
+  100.64.16.0/20           ← prefix (role: Production)
+    100.64.16.0/24         ← prefix (status: Active)
+      100.64.16.1/24       ← IP address (assigned to ge-0/0/0)
+      100.64.16.2/24       ← IP address (assigned to lo0)
+      100.64.16.3/24       ← IP address (gateway)
+    100.64.19.0/24         ← prefix (status: Reserved)
+  100.64.32.0/20           ← prefix (role: Management)
+    100.64.32.1/24         ← IP address
+    100.64.32.10-99/24     ← IP range (DHCP scope)
+```
+
+<Tip>
+NetBox constructs parent-child relationships entirely from the numeric properties of IP space. You never need to manually attach a prefix to its parent aggregate or nest a prefix inside another.
+</Tip>
+
+### Utilization tracking
+
+NetBox calculates utilization rates automatically:
+
+- **Container prefixes** — those that hold child prefixes — show utilization as the fraction of their address space covered by child prefixes.
+- **Active, reserved, and deprecated prefixes** — those that hold IP addresses and ranges — show utilization based on child IP addresses and ranges.
+- **Aggregates** track utilization based on the space consumed by their child prefixes.
+
+## VRF tracking
+
+NetBox models virtual routing and forwarding (VRF) instances to represent isolated routing tables, including those with overlapping address space. Each VRF carries a standards-compliant route distinguisher (RD) as defined in RFC 4364.
+
+Every prefix, IP range, and IP address can be assigned to a specific VRF. Objects not assigned to any VRF belong to the implicit global routing table.
+
+<Tabs>
+  <Tab title="VRF with route targets">
+```python
+# VRF model fields (netbox/ipam/models/vrfs.py)
+name          = "CUSTOMER-A"
+rd            = "65000:100"           # RFC 4364 route distinguisher
+enforce_unique = True                 # prevent duplicate prefixes
+import_targets = ["65000:1000"]       # BGP RT import
+export_targets = ["65000:1000"]       # BGP RT export
+```
+  </Tab>
+  <Tab title="Overlapping space example">
+```
+Global table:   10.0.0.0/8
+VRF CUSTOMER-A: 10.0.0.0/8  (RD 65000:100)
+VRF CUSTOMER-B: 10.0.0.0/8  (RD 65000:200)
+```
+  </Tab>
+</Tabs>
+
+<Note>
+Each VRF can independently be configured to enforce unique IP space (`enforce_unique = True`) or to allow duplicate prefixes and addresses. Toggle this per VRF to match your actual network design.
+</Note>
+
+Route targets are BGP extended communities formatted per RFC 4360. Assign the same route target as both an import target on one VRF and an export target on another to model route leaking between VRFs.
+
+## VLAN management
+
+VLANs in NetBox follow IEEE 802.1Q, with a 12-bit VLAN ID (1–4094) and a name. Each VLAN has an operational status and can carry a functional role — the same role objects used by prefixes, which makes cross-referencing straightforward.
+
+### VLAN groups
+
+A VLAN group scopes a collection of VLANs to a site, location, rack, cluster, or other object. Within a group, every VLAN ID and name must be unique. Groups also define a minimum and maximum allowed VLAN ID (defaults: 1 and 4094).
+
+```
+VLAN Group: DC1-Access (scope: Location → Row A)
+  VLAN 100  Production   Active
+  VLAN 200  Management   Active
+  VLAN 999  Quarantine   Reserved
+
+VLAN Group: DC1-Core (scope: Site → DC1)
+  VLAN 100  Production   Active   ← same ID is valid in a different group
+```
+
+Once you define VLANs, assign them to device or VM interfaces using 802.1Q access or tagged modes.
+
+## AS number management
+
+NetBox tracks autonomous system (AS) numbers and their assignment to sites. Both 16-bit (ASN ≤ 65535) and 32-bit AS numbers are supported. Like aggregates, each ASN is assigned to an authoritative RIR to document who allocated it.
+
+AS numbers assigned to a provider are also visible on the provider's detail page in the Circuits app, linking your IPAM records directly to circuit provider relationships.
+
+## FHRP groups
+
+First Hop Redundancy Protocol (FHRP) groups model virtual gateway addresses shared among two or more device interfaces. NetBox supports VRRP, HSRP, GLBP, CARP, and other protocols.
+
+<AccordionGroup>
+  <Accordion title="Creating an FHRP group">
+    Create an `FHRPGroup` with a protocol (e.g., `vrrp2`), a group ID, and optionally an authentication type and key. Then assign the virtual IP address to the group and create `FHRPGroupAssignment` records linking each participating interface to the group with its priority value.
+  </Accordion>
+  <Accordion title="FHRP group fields">
+    | Field | Description |
+    |---|---|
+    | `protocol` | VRRP v2, VRRP v3, HSRP, GLBP, CARP, or other |
+    | `group_id` | Numeric group identifier (protocol-specific) |
+    | `auth_type` | Plaintext or MD5 (where supported) |
+    | `auth_key` | Shared authentication key |
+    | `ip_addresses` | Virtual IPs assigned to this group |
+  </Accordion>
+  <Accordion title="FHRP group assignments">
+    Each `FHRPGroupAssignment` links a specific interface to the group with a numeric `priority`. The interface with the highest priority becomes the active gateway under VRRP/HSRP rules.
+  </Accordion>
+</AccordionGroup>
+
+## Service bindings
+
+NetBox models network applications as service objects bound to a device or virtual machine. A service records the name, protocol (TCP/UDP/SCTP), and listening port number(s). Optionally you can bind a service to specific IP addresses on the parent object.
+
+To reduce repetition, define a **service template** with the protocol, port, and name once, then instantiate it against any number of devices or VMs. You can also create services directly without a template.
+
+<CardGroup cols={2}>
+  <Card title="Prefixes and IP Addresses" icon="network-wired" href="/features/ipam">
+    Manage the full IP hierarchy from aggregates down to individual host addresses.
+  </Card>
+  <Card title="Circuits" icon="circle-nodes" href="/features/circuits">
+    Link IP prefixes and ASNs to the circuit providers that deliver your connectivity.
+  </Card>
+  <Card title="VPN Tunnels" icon="lock" href="/features/vpn-tunnels">
+    Model VRF-aware overlay networks and IPSec tunnel policies.
+  </Card>
+  <Card title="Virtualization" icon="server" href="/features/virtualization">
+    Assign IP addresses to virtual machine interfaces alongside physical hosts.
+  </Card>
+</CardGroup>

@@ -1,0 +1,197 @@
+---
+title: "Populating Data in NetBox: Import Methods and Best Practices"
+description: "Populate a new NetBox instance using manual entry, CSV bulk import, custom scripts, and the REST API, following the correct object dependency order."
+---
+
+With NetBox installed and your data validated, the next step is getting your infrastructure data in. NetBox offers four methods for populating data, each suited to a different scale and use case: manual creation through the UI, bulk import via CSV, automated population through custom scripts, and programmatic creation via the REST API. Choosing the right method — or combining them — makes the difference between a smooth migration and a tedious data entry marathon.
+
+## Methods at a glance
+
+| Method | Best for | Scale |
+|---|---|---|
+| Manual UI | Individual objects, corrections, day-two changes | Single objects |
+| CSV bulk import | Spreadsheet data, initial mass import | Hundreds to thousands |
+| Custom scripts | Patterned data, repeatable templates | Unlimited |
+| REST API | Integration with external systems, programmatic automation | Unlimited |
+
+## Manual object creation
+
+The simplest way to add data is through the NetBox user interface. Navigate to the object type in the menu and click the green **Add** button to open the creation form.
+
+Manual creation is best for:
+- Adding a single device or prefix
+- Making corrections to existing records
+- Creating objects that have no equivalent in your source data
+
+<Warning>
+  Manual entry does not scale. For initial population of dozens of objects or more, use CSV import, scripts, or the API instead. Entering hundreds of devices one form at a time is error-prone and slow.
+</Warning>
+
+<Info>
+  If you do not see an **Add** button for a particular object type, your account likely lacks permission to create that type of object. Contact your NetBox administrator to request the appropriate permissions. Some object types — device components like interfaces and power ports — can only be created in the context of a parent device, not from the top-level navigation menu.
+</Info>
+
+## CSV bulk import
+
+NetBox supports bulk import and bulk update of objects using CSV-formatted data. This method is ideal for importing data from spreadsheets, which are trivially easy to export as CSV.
+
+To import objects:
+
+1. Navigate to the object type you want to create (for example, **Devices** or **Prefixes**).
+2. Click the **Import** button.
+3. Either paste CSV text directly into the form field or upload a `.csv` file.
+
+The import form pre-populates the required column headers for you. Below the input area, a **CSV Field Options** table lists every supported column for that object type — use it as a reference when constructing your CSV.
+
+**Example: importing prefixes**
+
+```csv
+prefix,status,vrf,description
+10.0.0.0/8,active,,RFC 1918 private space
+172.16.0.0/12,active,,RFC 1918 private space
+192.168.0.0/16,active,,RFC 1918 private space
+192.168.1.0/24,active,,Branch office - Chicago
+```
+
+**Updating existing records**
+
+To update existing records rather than create new ones, include an `id` column in your CSV. Rows with an `id` value will update the matching existing object rather than creating a new one.
+
+<Note>
+  Device types and module types do not support CSV import. They use YAML-formatted data instead, which lets you define the parent type and all its child components (interfaces, power ports, console ports, etc.) in a single file. The [NetBox device type library](https://github.com/netbox-community/devicetype-library) provides ready-made YAML definitions for thousands of hardware models.
+</Note>
+
+## Custom scripts
+
+When the data you need to populate follows a pattern, a custom script is faster and more reliable than a CSV import. NetBox's scripting framework lets you write Python scripts that create, modify, or report on NetBox objects using the same internal APIs used by the rest of the application.
+
+**When to use a script instead of CSV:**
+
+- You need to create objects in bulk according to a repeating rule (for example: every new site gets a standard set of VLANs, a loopback prefix, and a management prefix).
+- You want to generate test or staging data that mirrors a known template.
+- You want to eliminate manual verification — a script cannot mistype a VLAN ID.
+
+**Example use case:** One hundred branch sites, each needing five VLANs numbered 101–105. You could write out all 500 rows in a CSV, or you could write a ten-line script:
+
+```python
+from dcim.models import Site
+from ipam.models import VLAN
+
+class CreateBranchVLANs(Script):
+    class Meta:
+        name = "Create standard branch VLANs"
+
+    def run(self, data, commit):
+        for site in Site.objects.filter(status='active'):
+            for vid in range(101, 106):
+                vlan, created = VLAN.objects.get_or_create(
+                    site=site,
+                    vid=vid,
+                    defaults={'name': f'Branch-VLAN-{vid}', 'status': 'active'}
+                )
+                if created:
+                    self.log_success(f"Created VLAN {vid} at {site}")
+```
+
+<Tip>
+  Consider writing a script even when you have the data ready as a CSV. Generating objects programmatically from source data removes the need to manually verify rows before import — the script's logic is the verification.
+</Tip>
+
+Scripts are uploaded to NetBox under **Customization → Scripts** and can be run directly from the UI, including from a scheduled job. See the [custom scripts documentation](/customization/custom-scripts) for the full API reference.
+
+## REST API
+
+The REST API gives you full programmatic control over object creation, subject to the same validation rules enforced by the UI. This is the right method when you are integrating NetBox with an external system, pulling data from a CMDB, or writing an automation pipeline.
+
+**Creating a single object:**
+
+```bash
+curl -s -X POST \
+  -H "Authorization: Token $NETBOX_TOKEN" \
+  -H "Content-Type: application/json" \
+  https://netbox.example.com/api/dcim/sites/ \
+  --data '{"name": "Chicago HQ", "slug": "chicago-hq", "status": "active"}'
+```
+
+**Creating multiple objects in a single request:**
+
+The REST API supports bulk creation by passing a JSON array. This is significantly more efficient than one request per object.
+
+```bash
+curl -s -X POST \
+  -H "Authorization: Token $NETBOX_TOKEN" \
+  -H "Content-Type: application/json" \
+  https://netbox.example.com/api/ipam/prefixes/ \
+  --data '[
+    {"prefix": "10.0.0.0/8",     "status": "active", "description": "RFC 1918"},
+    {"prefix": "172.16.0.0/12",  "status": "active", "description": "RFC 1918"},
+    {"prefix": "192.168.0.0/16", "status": "active", "description": "RFC 1918"}
+  ]'
+```
+
+<Tip>
+  Generate a REST API token in NetBox under **Profile → API Tokens**. Tokens are scoped to a user account and can be restricted to specific permissions.
+</Tip>
+
+For full API documentation and an interactive playground, see the [REST API reference](/integrations/rest-api).
+
+## Recommended import order
+
+NetBox object types have dependencies — you cannot create a device without first creating its manufacturer and device type. Follow this order when populating a new instance to avoid import failures.
+
+<Steps>
+  <Step title="Tenancy">
+    Create tenant groups first, then tenants. Tenants can later be assigned to sites, devices, prefixes, VLANs, and most other objects.
+  </Step>
+  <Step title="Sites and locations">
+    Create regions and site groups (optional organizational groupings), then sites, then locations within sites. Racks and devices both depend on sites and locations.
+  </Step>
+  <Step title="Racks">
+    Create rack roles first, then racks inside your locations. Devices slot into racks.
+  </Step>
+  <Step title="Device types and platforms">
+    Create manufacturers, then device types (hardware models) and module types. Create device roles and platforms (operating systems). Devices depend on all of these.
+  </Step>
+  <Step title="Devices and modules">
+    Create devices (physical instances) and modules. Interface, power port, console port, and other component records attach to devices and modules.
+  </Step>
+  <Step title="Circuits">
+    Create providers and provider accounts, then circuit types, then circuits. Circuit terminations connect circuits to sites or devices.
+  </Step>
+  <Step title="VRFs and IPAM">
+    Create route targets and VRFs, then RIRs (Regional Internet Registries) and aggregates. Then create IP roles, prefixes, IP ranges, IP addresses, VLAN groups, and VLANs in that order.
+  </Step>
+  <Step title="Virtualization">
+    Create cluster types and cluster groups, then clusters, then virtual machines and their interfaces. Virtual machines can reference sites and physical devices as hosts.
+  </Step>
+</Steps>
+
+## Common mistakes to avoid
+
+<AccordionGroup>
+  <Accordion title="Importing data before defining custom validation rules">
+    If you have naming conventions or other constraints you want NetBox to enforce, configure custom validation rules *before* you import any data. Retrofitting validation onto an existing dataset that already contains non-conforming records is significantly harder than enforcing it from the start.
+  </Accordion>
+  <Accordion title="Importing live network state directly">
+    NetBox is designed to represent the *desired* state of your network, not its current operational state. Pulling data directly from device configurations or NMS databases and importing it without review undermines the source-of-truth model. All imported data should be reviewed by a human who can confirm it reflects what the network *should* look like.
+  </Accordion>
+  <Accordion title="Using one import for dependent objects out of order">
+    If your CSV for devices references device types that do not exist yet, the import will fail. Always verify that every object a row depends on already exists in NetBox before you attempt the import.
+  </Accordion>
+  <Accordion title="Neglecting slugs and unique identifiers">
+    Many NetBox objects require a `slug` — a URL-safe string identifier. NetBox generates slugs automatically in the UI, but CSV and API imports require you to supply them. Use lowercase letters, numbers, and hyphens only. Duplicate slugs within the same scope cause import failures.
+  </Accordion>
+</AccordionGroup>
+
+## Next steps
+
+Once your data is populated, connect NetBox to your automation toolchain.
+
+<CardGroup cols={2}>
+  <Card title="REST API" icon="code" href="/integrations/rest-api">
+    Explore the full REST API for querying and managing NetBox data from external tools and scripts.
+  </Card>
+  <Card title="Custom scripts" icon="terminal" href="/customization/custom-scripts">
+    Write and run custom scripts inside NetBox to automate data population and ongoing management tasks.
+  </Card>
+</CardGroup>

@@ -1,0 +1,189 @@
+---
+title: "NetBox Webhooks: Send HTTP Notifications on Object Changes"
+description: "Configure NetBox webhooks via event rules to send JSON payloads to external systems whenever objects are created, updated, or deleted."
+---
+
+NetBox can send outgoing HTTP requests to external systems whenever objects change. You configure these through **Event Rules**, which specify which model and event type (create, update, or delete) should trigger a webhook, and where to send it. Your receiver gets a JSON payload describing what changed and can act on that data — for example, updating a monitoring system, triggering a configuration pipeline, or posting a Slack notification.
+
+<Warning>
+  Webhook configuration supports Jinja2 templates in the URL, headers, and body fields. Grant permission to create or modify webhooks only to trusted users.
+</Warning>
+
+## Configuring a webhook
+
+<Steps>
+  <Step title="Create an event rule">
+    In the NetBox UI, navigate to **Integrations > Event Rules** and click **Add**. Select the object type(s) and event type(s) (created, updated, deleted) that should trigger the webhook.
+  </Step>
+  <Step title="Configure the webhook action">
+    Under the event rule's action, set:
+    - **HTTP method**: typically `POST`
+    - **URL**: the destination endpoint (supports Jinja2 templating)
+    - **HTTP content type**: `application/json`
+    - **Body template**: optional Jinja2 template; if omitted, NetBox sends its default JSON payload
+    - **Additional headers**: optional key-value pairs (support Jinja2 templating)
+  </Step>
+  <Step title="Save and test">
+    Save the event rule. Trigger a matching change in NetBox and check **System > Background Tasks** to verify the webhook was queued and delivered successfully.
+  </Step>
+</Steps>
+
+## Payload format
+
+When no body template is configured, NetBox sends a JSON object with the following structure:
+
+```json
+{
+    "event": "created",
+    "timestamp": "2026-03-06T15:11:23.503186+00:00",
+    "object_type": "dcim.site",
+    "username": "jstretch",
+    "request_id": "17af32f0-852a-46ca-a7d4-33ecd0c13de6",
+    "data": {
+        "id": 4,
+        "url": "/api/dcim/sites/4/",
+        "display_url": "/dcim/sites/4/",
+        "display": "Site 1",
+        "name": "Site 1",
+        "slug": "site-1",
+        "status": {
+            "value": "active",
+            "label": "Active"
+        },
+        "region": null
+    },
+    "snapshots": {
+        "prechange": null,
+        "postchange": {
+            "created": "2026-03-06T15:11:23.484Z",
+            "name": "Site 1",
+            "slug": "site-1",
+            "status": "active"
+        }
+    }
+}
+```
+
+### Payload fields
+
+<AccordionGroup>
+  <Accordion title="event">
+    The type of change that triggered the webhook. One of `created`, `updated`, or `deleted`.
+  </Accordion>
+  <Accordion title="timestamp">
+    ISO 8601 timestamp of when the event occurred.
+  </Accordion>
+  <Accordion title="object_type">
+    The model that changed, expressed as `app_label.model_name` — for example, `dcim.site`, `ipam.ipaddress`, or `virtualization.virtualmachine`.
+  </Accordion>
+  <Accordion title="username">
+    The NetBox username associated with the change.
+  </Accordion>
+  <Accordion title="request_id">
+    A unique UUID for the originating HTTP request. Use this to correlate a webhook delivery with the change log entry in NetBox.
+  </Accordion>
+  <Accordion title="data">
+    The full REST API representation of the object in its current state, equivalent to what you would receive from a `GET` request to the object's detail endpoint.
+  </Accordion>
+  <Accordion title="snapshots">
+    A `prechange` / `postchange` dictionary containing minimal field-level snapshots of the object state before and after the change. For `created` events, `prechange` is `null`. For `deleted` events, `postchange` is `null`.
+  </Accordion>
+</AccordionGroup>
+
+## Jinja2 templates
+
+You can customize the webhook URL, headers, and body using [Jinja2](https://jinja.palletsprojects.com/) templates. The following variables are available in every template context:
+
+<CardGroup cols={2}>
+  <Card title="event" icon="bolt">
+    Event type string: `created`, `updated`, or `deleted`
+  </Card>
+  <Card title="timestamp" icon="clock">
+    ISO 8601 timestamp of the event
+  </Card>
+  <Card title="object_type" icon="cube">
+    Model identifier, e.g. `dcim.site`
+  </Card>
+  <Card title="username" icon="user">
+    Name of the user who triggered the change
+  </Card>
+  <Card title="request_id" icon="fingerprint">
+    Unique ID for the originating request
+  </Card>
+  <Card title="data" icon="database">
+    Full REST API object representation
+  </Card>
+</CardGroup>
+
+### Example: Slack notification
+
+To send a Slack message when an IP address is created, configure the webhook with:
+
+- **Object type**: IPAM > IP address
+- **HTTP method**: `POST`
+- **URL**: your Slack incoming webhook URL
+- **HTTP content type**: `application/json`
+- **Body template**:
+
+```jinja2
+{"text": "IP address {{ data['address'] }} was created by {{ username }}!"}
+```
+
+## Webhook processing
+
+NetBox processes webhooks asynchronously. When a matching event occurs:
+
+1. The change is detected and the webhook is placed onto a Redis queue.
+2. The `rqworker` background process pulls the job from the queue and sends the HTTP request.
+3. A `2xx` response from the destination is considered success; any other response marks the job as failed.
+4. Failed webhook deliveries appear under **System > Background Tasks** and can be requeued manually.
+
+<Note>
+  The `rqworker` process must be running for webhooks to be delivered. If you see events occurring but no webhooks arriving at your destination, verify the worker is active.
+</Note>
+
+## Troubleshooting with the built-in receiver
+
+NetBox includes a simple local HTTP listener for testing webhooks during development. It prints every incoming request — headers and body — to stdout.
+
+<Steps>
+  <Step title="Point the webhook at localhost">
+    Temporarily change the webhook destination URL to `http://localhost:9000/`.
+  </Step>
+  <Step title="Start the receiver">
+    Run the following command from the NetBox root directory:
+
+    ```bash
+    python netbox/manage.py webhook_receiver
+    ```
+
+    Output:
+
+    ```
+    Listening on port http://localhost:9000. Stop with CONTROL-C.
+    ```
+  </Step>
+  <Step title="Trigger a change in NetBox">
+    Create, update, or delete an object that matches your event rule. The receiver will print the full request:
+
+    ```
+    [1] Tue, 07 Apr 2020 17:44:02 GMT 127.0.0.1 "POST / HTTP/1.1" 200 -
+    Host: localhost:9000
+    Content-Type: application/json
+    ...
+
+    {"event": "created", "timestamp": "...", "object_type": "dcim.site", ...}
+    ```
+  </Step>
+  <Step title="Inspect delivery results">
+    All webhook deliveries — successful and failed — are recorded under **System > Background Tasks**. Failed deliveries include the full error log.
+  </Step>
+</Steps>
+
+<Tip>
+  You can also test the receiver with a raw curl request before wiring up NetBox at all:
+
+  ```bash
+  curl -X POST http://localhost:9000 --data '{"foo": "bar"}'
+  ```
+</Tip>

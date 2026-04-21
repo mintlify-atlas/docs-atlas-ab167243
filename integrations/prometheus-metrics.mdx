@@ -1,0 +1,131 @@
+---
+title: "NetBox Prometheus Metrics: Endpoint & Configuration"
+description: "Expose NetBox application metrics at /metrics for Prometheus scraping, covering request latency, database counters, cache stats, and per-model operation counts."
+---
+
+NetBox can expose application metrics in the [Prometheus](https://prometheus.io/) exposition format at the `/metrics` HTTP endpoint. These metrics give you visibility into request rates, latency distributions, database performance, cache behavior, and per-model write operations — all consumable by any Prometheus-compatible monitoring stack including Grafana.
+
+Metrics are **disabled by default**. You must explicitly enable them in your configuration before the endpoint becomes active.
+
+## Enabling metrics
+
+Set `METRICS_ENABLED = True` in your `configuration.py` and restart NetBox:
+
+```python
+# configuration.py
+METRICS_ENABLED = True
+```
+
+Once enabled, metrics are available at:
+
+```
+https://netbox.local/metrics
+```
+
+<Note>
+  No authentication is required to access the `/metrics` endpoint by default. If your NetBox instance is publicly reachable, consider restricting access to this endpoint at the network or reverse-proxy level.
+</Note>
+
+## Available metrics
+
+NetBox uses the [django-prometheus](https://github.com/korfuri/django-prometheus) library to expose metrics. The endpoint includes:
+
+<AccordionGroup>
+  <Accordion title="Model operation counters">
+    Per-model insert, update, and delete counters. Use these to track how frequently specific object types are being created, modified, or removed — useful for audit dashboards and change-rate alerting.
+  </Accordion>
+  <Accordion title="Request counters and latency">
+    Per-view HTTP request counters and latency histograms. REST API requests are broken down by endpoint and HTTP method. GraphQL API requests are tracked separately.
+  </Accordion>
+  <Accordion title="Response metrics">
+    Request and response body size histograms, and HTTP response code counters (2xx, 4xx, 5xx breakdowns).
+  </Accordion>
+  <Accordion title="Database metrics">
+    Database connection counters, query execution counters, and error counters. These expose the underlying PostgreSQL interaction patterns of your NetBox instance.
+  </Accordion>
+  <Accordion title="Cache metrics">
+    Cache hit, miss, and invalidation counters from the Redis cache layer.
+  </Accordion>
+  <Accordion title="Django middleware latency">
+    Latency histograms for Django middleware processing, and other Django framework metadata metrics.
+  </Accordion>
+</AccordionGroup>
+
+<Tip>
+  Visit `/metrics` directly in your browser to see the full list of exposed metric names and their current values. The endpoint renders plain text in the standard Prometheus exposition format.
+</Tip>
+
+## Prometheus scrape configuration
+
+Add a scrape job for your NetBox instance to your `prometheus.yml`:
+
+```yaml
+scrape_configs:
+  - job_name: 'netbox'
+    static_configs:
+      - targets: ['netbox.local']
+    metrics_path: '/metrics'
+    scheme: https
+    # Optional: if your NetBox instance uses a self-signed certificate
+    tls_config:
+      insecure_skip_verify: false
+```
+
+Adjust `targets`, `scheme`, and `tls_config` to match your deployment. The default Prometheus scrape interval of 15s is appropriate for most NetBox instances.
+
+## Multiprocess deployments
+
+If you run NetBox with multiple WSGI worker processes (e.g. multiple Gunicorn workers), the Prometheus client library needs a shared directory to aggregate metrics from all workers.
+
+<Steps>
+  <Step title="Create a shared metrics directory">
+    Create a directory that all worker processes can read from and write to:
+
+    ```bash
+    mkdir -p /var/run/netbox/prometheus
+    chown -R netbox:netbox /var/run/netbox/prometheus
+    ```
+  </Step>
+  <Step title="Set the environment variable for your WSGI service">
+    Configure your Gunicorn service to export `prometheus_multiproc_dir` pointing at that directory. In a systemd unit file:
+
+    ```ini
+    [Service]
+    Environment="prometheus_multiproc_dir=/var/run/netbox/prometheus"
+    ExecStart=/opt/netbox/venv/bin/gunicorn ...
+    ```
+
+    Or in a Docker environment, set it as a container environment variable:
+
+    ```bash
+    docker run -e prometheus_multiproc_dir=/var/run/netbox/prometheus ...
+    ```
+  </Step>
+</Steps>
+
+<Warning>
+  Gunicorn's worker process tracking can produce inaccurate long-term metrics in multiprocess environments. If you require precise long-term metric accuracy, consider switching to `uwsgi` as your WSGI server. See [issue #3779](https://github.com/netbox-community/netbox/issues/3779#issuecomment-590547562) for details. If you follow the one-process-per-container model in Docker or Kubernetes, this issue typically does not apply.
+</Warning>
+
+## Grafana integration
+
+The Prometheus metrics NetBox exposes are compatible with any Grafana data source configured against your Prometheus instance. Useful starting points for dashboards include:
+
+<CardGroup cols={2}>
+  <Card title="Request rate" icon="chart-line">
+    Graph `django_http_requests_total_by_method_total` by method to visualize API request volume over time.
+  </Card>
+  <Card title="Response latency" icon="stopwatch">
+    Use `django_http_responses_total_by_status_total` and the latency histograms to build SLO dashboards.
+  </Card>
+  <Card title="Database query rate" icon="database">
+    Track `django_db_execute_total` to spot query spikes correlated with specific operations or integrations.
+  </Card>
+  <Card title="Cache efficiency" icon="bolt">
+    Plot cache hit vs. miss counters to evaluate Redis cache effectiveness and tune `CACHE_TIMEOUT` if needed.
+  </Card>
+</CardGroup>
+
+<Note>
+  The complete set of metric names is determined by `django-prometheus` and may vary slightly between NetBox versions. Always check the live `/metrics` endpoint on your instance for the authoritative list.
+</Note>

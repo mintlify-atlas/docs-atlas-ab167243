@@ -1,0 +1,303 @@
+---
+title: "NetBox GraphQL API: Queries, Filtering & Pagination"
+description: "Query NetBox's GraphQL API at /graphql/ to fetch exactly the fields you need, with filtering, inline fragments, and offset or cursor pagination."
+---
+
+NetBox provides a read-only GraphQL API powered by [Strawberry Django](https://strawberry.rocks/) at the `/graphql/` endpoint. Unlike the REST API, GraphQL lets you specify exactly which fields you want in each response, request nested related objects in a single round-trip, and filter results inline — all with the same token-based authentication you already use for REST.
+
+## Authentication
+
+The GraphQL API uses the same API tokens as the REST API. Pass the token in the `Authorization` header on every request. See the [REST API authentication docs](/integrations/rest-api#authentication) for how to create a token.
+
+<Tabs>
+  <Tab title="v2 token (recommended)">
+    ```bash
+    curl -H "Authorization: Bearer nbt_4F9DAouzURLb.zjebxBPzICiPbWz0Wtx0fTL7bCKXKGTYhNzkgC2S" \
+         -H "Content-Type: application/json" \
+         -H "Accept: application/json" \
+         http://netbox/graphql/ \
+         --data '{"query": "query { device_list { id name } }"}'
+    ```
+  </Tab>
+  <Tab title="v1 token (legacy)">
+    ```bash
+    curl -H "Authorization: Token $TOKEN" \
+         -H "Content-Type: application/json" \
+         -H "Accept: application/json" \
+         http://netbox/graphql/ \
+         --data '{"query": "query { device_list { id name } }"}'
+    ```
+  </Tab>
+</Tabs>
+
+## GraphiQL explorer
+
+Your NetBox instance ships with the GraphiQL browser IDE at `/graphql/`. Open it in a web browser to write and test queries interactively, auto-complete field names, and browse the full schema documentation. This is the fastest way to discover available fields and build queries before moving them into your integration code.
+
+## Querying objects
+
+NetBox provides two query fields for every model:
+
+<CardGroup cols={2}>
+  <Card title="Singular query" icon="magnifying-glass">
+    Returns a single object by its numeric ID.  
+    Example: `device(id: 123) { name }`
+  </Card>
+  <Card title="List query" icon="list">
+    Returns a list of objects, optionally filtered.  
+    Example: `device_list { id name }`
+  </Card>
+</CardGroup>
+
+### Fetching a list of devices
+
+```graphql
+query {
+  device_list {
+    id
+    name
+    status {
+      value
+      label
+    }
+    site {
+      name
+      slug
+    }
+    interfaces {
+      name
+      enabled
+    }
+  }
+}
+```
+
+Send this query via curl:
+
+```bash
+curl -H "Authorization: Token $TOKEN" \
+     -H "Content-Type: application/json" \
+     http://netbox/graphql/ \
+     --data '{"query": "query { device_list { id name site { name } } }"}'
+```
+
+### Fetching IP addresses with their assigned objects
+
+```graphql
+query {
+  ip_address_list {
+    id
+    address
+    status {
+      value
+    }
+    assigned_object {
+      ... on InterfaceType {
+        name
+        device {
+          name
+        }
+      }
+      ... on VMInterfaceType {
+        name
+        virtual_machine {
+          name
+        }
+      }
+    }
+  }
+}
+```
+
+### Fetching a single device by ID
+
+```graphql
+query {
+  device(id: 123) {
+    id
+    name
+    device_type {
+      model
+      manufacturer {
+        name
+      }
+    }
+    primary_ip4 {
+      address
+    }
+  }
+}
+```
+
+### Fetching circuits by status
+
+```bash
+curl -H "Authorization: Token $TOKEN" \
+     -H "Content-Type: application/json" \
+     -H "Accept: application/json" \
+     http://netbox/graphql/ \
+     --data '{"query": "query {circuit_list(filters:{status: STATUS_ACTIVE}) {cid provider {name}}}"}'
+```
+
+```json
+{
+  "data": {
+    "circuits": [
+      {"cid": "1002840283", "provider": {"name": "CenturyLink"}},
+      {"cid": "1002840457", "provider": {"name": "CenturyLink"}}
+    ]
+  }
+}
+```
+
+<Tip>
+  Pipe GraphQL responses through `jq` for readable output: append `| jq '.'` to any curl command.
+</Tip>
+
+## Filtering
+
+Pass filters inside a `filters: { }` block directly after the query name. Filter syntax changed substantially in NetBox v4.3 — use the Strawberry Django-style syntax shown below.
+
+### Filter by a single field
+
+```graphql
+query {
+  site_list(
+    filters: {
+      status: STATUS_ACTIVE
+    }
+  ) {
+    name
+  }
+}
+```
+
+### Combine filters with OR
+
+```graphql
+query {
+  site_list(
+    filters: {
+      status: STATUS_PLANNED,
+      OR: {
+        tenant: {
+          name: {
+            exact: "Foo"
+          }
+        }
+      }
+    }
+  ) {
+    name
+  }
+}
+```
+
+### Filter related objects inline
+
+You can apply filters to nested related objects as well as the top-level list:
+
+```graphql
+query {
+  device_list {
+    id
+    name
+    interfaces(filters: {enabled: true}) {
+      name
+    }
+  }
+}
+```
+
+This returns all devices, but for each device it includes only its **enabled** interfaces.
+
+## Multiple return types (union types)
+
+Some fields can return objects of different model types. Use [inline fragments](https://graphql.org/learn/schema/#union-types) to select fields specific to each type. The `class_type` field identifies which concrete type each object is.
+
+```graphql
+{
+  cable_list {
+    id
+    a_terminations {
+      ... on CircuitTerminationType {
+        id
+        class_type
+      }
+      ... on ConsolePortType {
+        id
+        class_type
+      }
+      ... on ConsoleServerPortType {
+        id
+        class_type
+      }
+    }
+  }
+}
+```
+
+## Pagination
+
+The GraphQL API supports two pagination strategies. Both accept an optional `limit` parameter. The `MAX_PAGE_SIZE` configuration parameter (default 1000) caps the maximum number of results per page.
+
+<Tabs>
+  <Tab title="Offset pagination">
+    Natural to use, but can be slower on very large tables. Start at `offset: 0` and increment by your page size.
+
+    ```graphql
+    # Page 1
+    query {
+      device_list(pagination: {offset: 0, limit: 20}) {
+        id
+        name
+      }
+    }
+    ```
+
+    ```graphql
+    # Page 2
+    query {
+      device_list(pagination: {offset: 20, limit: 20}) {
+        id
+        name
+      }
+    }
+    ```
+
+    When the number of returned records is less than `limit`, you have reached the last page.
+  </Tab>
+  <Tab title="Cursor pagination">
+    Introduced in NetBox v4.5.2. Extremely performant on large data sets because it uses the primary key directly instead of calculating a relative offset.
+
+    ```graphql
+    # First page: start at 0
+    query {
+      device_list(pagination: {start: 0, limit: 20}) {
+        id
+        name
+      }
+    }
+    ```
+
+    ```graphql
+    # Next page: last ID from previous response was 123, so start at 124
+    query {
+      device_list(pagination: {start: 124, limit: 20}) {
+        id
+        name
+      }
+    }
+    ```
+
+    Always include `id` in your field selection so you can track the last seen primary key.
+  </Tab>
+</Tabs>
+
+<Note>
+  If you omit the `pagination` argument entirely and `MAX_PAGE_SIZE` is set to a positive integer, you receive up to `MAX_PAGE_SIZE` records. If `MAX_PAGE_SIZE` is `0` or `None`, omitting the argument returns all matching records.
+</Note>
+
+## Disabling the GraphQL API
+
+If your deployment does not need GraphQL, set `GRAPHQL_ENABLED = False` in your NetBox configuration file and restart the service. The `/graphql/` endpoint will return a 404 until re-enabled.

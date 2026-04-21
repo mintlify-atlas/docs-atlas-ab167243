@@ -1,0 +1,171 @@
+---
+title: "Custom Fields: Extend Any NetBox Object with Your Data"
+description: "Add your own data fields to any NetBox object type—devices, sites, prefixes, and more—without modifying the core schema or database tables."
+---
+
+Custom fields let you attach organization-specific attributes to NetBox objects. When your team needs to track a ticket number against every device, a circuit contract expiry date, or a cost-center code on each site, you add a custom field rather than waiting for a core schema change. NetBox stores custom field data as JSON directly alongside each object, keeping queries fast and the data available through the UI, REST API, and GraphQL.
+
+## Field types
+
+Navigate to **Customization > Custom Fields** to create a new field. Choose the type that matches the data you need to store.
+
+<CardGroup cols={2}>
+  <Card title="Text" icon="text">
+    Free-form single-line string. Supports optional regex validation.
+  </Card>
+  <Card title="Long text" icon="align-left">
+    Multi-line text of any length. Renders Markdown in the UI.
+  </Card>
+  <Card title="Integer" icon="hash">
+    Whole number, positive or negative. Supports min/max bounds.
+  </Card>
+  <Card title="Decimal" icon="calculator">
+    Fixed-precision decimal with four decimal places.
+  </Card>
+  <Card title="Boolean" icon="toggle-left">
+    True or false. Use `"true"` or `"false"` as the default value string.
+  </Card>
+  <Card title="Date / Date & time" icon="calendar">
+    ISO 8601 date (`YYYY-MM-DD`) or full timestamp (`YYYY-MM-DD HH:MM:SS`).
+  </Card>
+  <Card title="URL" icon="link">
+    Stored as a string; rendered as a clickable link in the web UI.
+  </Card>
+  <Card title="JSON" icon="braces">
+    Arbitrary structured data. Stored and returned as a JSON value.
+  </Card>
+  <Card title="Selection / Multi-select" icon="list">
+    One or more choices from a predefined choice set. A multi-select value always returns a list.
+  </Card>
+  <Card title="Object / Multi-object" icon="box">
+    A reference to one or more NetBox objects of a specified model type.
+  </Card>
+</CardGroup>
+
+## Creating a custom field
+
+<Steps>
+  <Step title="Open the custom fields list">
+    Navigate to **Customization > Custom Fields** and click **Add**.
+  </Step>
+  <Step title="Set a name and label">
+    The **name** is the database identifier—use lowercase alphanumeric characters and underscores only (for example, `tps_report`). The optional **label** is shown on web forms instead of the raw name.
+  </Step>
+  <Step title="Assign to object types">
+    Select one or more object types (models) this field applies to. Once saved, the field appears automatically on those objects in the UI and REST API.
+  </Step>
+  <Step title="Configure validation and defaults">
+    Set a default value if needed. For boolean fields, use the string `"true"` or `"false"`. For selection fields, the default must exactly match one of the defined choices. Mark the field **required** to force a value on every save.
+  </Step>
+  <Step title="Set weight and group">
+    A higher **weight** places the field lower in the form (default is 100). Assign a **group name** to cluster related fields under a shared heading in the custom fields panel.
+  </Step>
+</Steps>
+
+## Validation
+
+<AccordionGroup>
+  <Accordion title="Text fields">
+    Provide an optional **regular expression**. NetBox rejects any value that does not match.
+  </Accordion>
+  <Accordion title="Integer fields">
+    Set a **minimum** and/or **maximum** value. Both bounds are inclusive.
+  </Accordion>
+  <Accordion title="Selection fields">
+    The submitted value must exactly match one of the choices in the assigned choice set. Loose matching is not applied to selection fields.
+  </Accordion>
+</AccordionGroup>
+
+## Filter logic
+
+The **filter logic** setting controls how the field behaves in search and API filters.
+
+| Setting | Behavior |
+|---------|----------|
+| Loose (default) | Matches on a partial value. Searching `"red"` returns `"red"`, `"red-orange"`, and `"bored"`. |
+| Exact | Requires a complete match. Searching `"red"` returns only `"red"`. |
+| Disabled | The field cannot be used as a filter at all. |
+
+## Grouping fields in the UI
+
+Assign the same **group name** to several fields so they appear together under one heading on the object detail page. Group names are case-sensitive—`"Physical"` and `"physical"` produce two separate headings.
+
+<Note>
+  Groups are a UI-only feature. The REST API and GraphQL return all custom field data in a flat `custom_fields` map regardless of grouping.
+</Note>
+
+## Visibility and editability
+
+<Tabs>
+  <Tab title="Display">
+    | Option | Behavior |
+    |--------|----------|
+    | Always (default) | Always shown when viewing the object. |
+    | If set | Shown only when a value has been assigned. |
+    | Hidden | Never shown in the UI. Useful for fields managed programmatically. |
+  </Tab>
+  <Tab title="Editing">
+    | Option | Behavior |
+    |--------|----------|
+    | Yes (default) | Value can be changed when editing the object. |
+    | No | Displayed as read-only in the edit form. |
+    | Hidden | Not shown in the edit form at all. |
+  </Tab>
+</Tabs>
+
+<Warning>
+  Visibility and editability settings only affect the web UI. Custom field data is always readable and writable through the REST API and GraphQL regardless of these settings.
+</Warning>
+
+## Object and multi-object fields
+
+When you choose the **Object** or **Multi-object** type, you must specify an `object_type` that determines which NetBox model users can select. By default, all objects of that type appear in the dropdown. To narrow the list, provide a **Related Object Filter** as a JSON `query_params` dict:
+
+```json
+{
+  "status": "active",
+  "site_id": 12
+}
+```
+
+## Custom fields in Jinja2 templates
+
+Access custom field values in export templates and webhooks through the `cf` shortcut property:
+
+```jinja2
+{{ site.cf.site_code }}
+{{ device.cf.support_ticket }}
+```
+
+This is cleaner than using the raw `custom_field_data` attribute directly.
+
+## REST API
+
+Custom field values appear in the `custom_fields` object on every API response:
+
+```json
+{
+  "id": 123,
+  "name": "Raleigh 42",
+  "custom_fields": {
+    "deployed": "2018-06-19",
+    "site_code": "US-NC-RAL42"
+  }
+}
+```
+
+To set or update values, include `custom_fields` in your request body:
+
+```json
+{
+  "name": "New Site",
+  "slug": "new-site",
+  "custom_fields": {
+    "deployed": "2019-03-24"
+  }
+}
+```
+
+<Tip>
+  You only need to include the custom fields you want to change. Omitted fields retain their existing values.
+</Tip>

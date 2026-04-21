@@ -1,0 +1,444 @@
+---
+title: "Installing NetBox on Ubuntu: PostgreSQL, Redis, and nginx"
+description: "Install NetBox from scratch on Ubuntu 24.04 — set up PostgreSQL, Redis, the NetBox application, gunicorn WSGI workers, and an nginx reverse proxy."
+---
+
+This guide walks you through a complete NetBox installation on Ubuntu 24.04. You will set up each component in the correct order: first the PostgreSQL database, then Redis, then the NetBox application itself, then gunicorn to serve it as a WSGI application, and finally nginx as the reverse proxy. By the end you will have a production-ready NetBox instance accessible over HTTPS.
+
+<Note>
+  These instructions are tested on Ubuntu 24.04. Commands for other Linux distributions (CentOS, Debian, RHEL) will differ. Consult your distribution's documentation for package management and service management equivalents. If you want to skip self-hosting, [NetBox Cloud](https://netboxlabs.com/free-netbox-cloud/) is free and requires no installation.
+</Note>
+
+## Requirements
+
+| Dependency | Minimum version |
+|---|---|
+| Python | 3.12 |
+| PostgreSQL | 14 |
+| Redis | 4.0 |
+
+<Steps>
+
+  <Step title="Install and configure PostgreSQL">
+    NetBox requires PostgreSQL 14 or later. MySQL and other databases are not supported.
+
+    **Install PostgreSQL:**
+
+    ```bash
+    sudo apt update
+    sudo apt install -y postgresql
+    ```
+
+    Verify the installed version is 14 or later:
+
+    ```bash
+    psql -V
+    ```
+
+    **Create the NetBox database and user:**
+
+    Open the PostgreSQL shell as the system `postgres` user:
+
+    ```bash
+    sudo -u postgres psql
+    ```
+
+    Inside the shell, run the following commands. Replace `J5brHrAXFLQSif0K` with a strong, unique password:
+
+    ```sql
+    CREATE DATABASE netbox;
+    CREATE USER netbox WITH PASSWORD 'J5brHrAXFLQSif0K';
+    ALTER DATABASE netbox OWNER TO netbox;
+    -- Required on PostgreSQL 15 and later:
+    \connect netbox;
+    GRANT CREATE ON SCHEMA public TO netbox;
+    ```
+
+    Type `\q` to exit the shell.
+
+    <Warning>
+      Do not use the example password above. Choose a strong, random password. Also confirm that your database uses UTF-8 encoding (the default for new installations) — run `\l` inside `psql` to check. The `SQL_ASCII` encoding can cause unpredictable and unrecoverable errors.
+    </Warning>
+
+    **Verify the connection:**
+
+    ```bash
+    psql --username netbox --password --host localhost netbox
+    ```
+
+    You should reach a `netbox=>` prompt. Run `\conninfo` to confirm the connection details, then `\q` to exit.
+  </Step>
+
+  <Step title="Install and verify Redis">
+    Redis is an in-memory key-value store that NetBox uses for caching and background task queuing.
+
+    **Install Redis:**
+
+    ```bash
+    sudo apt install -y redis-server
+    ```
+
+    Verify that the installed version is at least 4.0:
+
+    ```bash
+    redis-server -v
+    ```
+
+    The default configuration at `/etc/redis/redis.conf` is sufficient for most installations.
+
+    **Verify the service is running:**
+
+    ```bash
+    redis-cli ping
+    ```
+
+    You should receive `PONG` in response.
+  </Step>
+
+  <Step title="Install system packages and download NetBox">
+    **Install required system packages:**
+
+    <Warning>
+      NetBox requires Python 3.12 or later.
+    </Warning>
+
+    ```bash
+    sudo apt install -y python3 python3-pip python3-venv python3-dev \
+      build-essential libxml2-dev libxslt1-dev libffi-dev libpq-dev \
+      libssl-dev zlib1g-dev
+    ```
+
+    Verify Python 3.12 or later is installed:
+
+    ```bash
+    python3 -V
+    ```
+
+    **Download NetBox:**
+
+    <Tabs>
+      <Tab title="From a release archive (recommended)">
+        Download the latest stable release from [GitHub](https://github.com/netbox-community/netbox/releases) and extract it to `/opt/netbox`. Replace `vX.Y.Z` with the actual release tag (for example, `v4.5.0`).
+
+        ```bash
+        sudo wget https://github.com/netbox-community/netbox/archive/refs/tags/vX.Y.Z.tar.gz
+        sudo tar -xzf vX.Y.Z.tar.gz -C /opt
+        sudo ln -s /opt/netbox-X.Y.Z/ /opt/netbox
+        ```
+
+        <Tip>
+          Install into a versioned directory (`/opt/netbox-4.5.0`) and point a symlink at it (`/opt/netbox`). When upgrading, you install the new version alongside the old one and only update the symlink — zero downtime.
+        </Tip>
+      </Tab>
+      <Tab title="From the git repository">
+        Clone the repository and check out the desired release tag. Replace `vX.Y.Z` with the release you want.
+
+        ```bash
+        sudo apt install -y git
+        sudo mkdir -p /opt/netbox/
+        sudo git clone https://github.com/netbox-community/netbox.git /opt/netbox
+        sudo git -C /opt/netbox checkout vX.Y.Z
+        ```
+
+        Using git allows you to upgrade by checking out a newer tag rather than re-downloading an archive.
+      </Tab>
+    </Tabs>
+
+    **Create the NetBox system user:**
+
+    ```bash
+    sudo adduser --system --group netbox
+    sudo chown --recursive netbox /opt/netbox/netbox/media/
+    sudo chown --recursive netbox /opt/netbox/netbox/reports/
+    sudo chown --recursive netbox /opt/netbox/netbox/scripts/
+    ```
+  </Step>
+
+  <Step title="Configure NetBox">
+    Copy the example configuration file and open it for editing:
+
+    ```bash
+    cd /opt/netbox/netbox/netbox/
+    sudo cp configuration_example.py configuration.py
+    sudo nano configuration.py
+    ```
+
+    Set the following required parameters:
+
+    **`ALLOWED_HOSTS`** — The hostnames and IP addresses by which NetBox will be accessed:
+
+    ```python
+    ALLOWED_HOSTS = ['netbox.example.com', '192.0.2.123']
+    ```
+
+    **`DATABASES`** — Your PostgreSQL connection details:
+
+    ```python
+    DATABASES = {
+        'default': {
+            'NAME': 'netbox',
+            'USER': 'netbox',
+            'PASSWORD': 'your-database-password',
+            'HOST': 'localhost',
+            'PORT': '',
+            'CONN_MAX_AGE': 300,
+        }
+    }
+    ```
+
+    **`REDIS`** — NetBox requires two separate Redis databases (one for task queuing, one for caching):
+
+    ```python
+    REDIS = {
+        'tasks': {
+            'HOST': 'localhost',
+            'PORT': 6379,
+            'PASSWORD': '',
+            'DATABASE': 0,
+            'SSL': False,
+        },
+        'caching': {
+            'HOST': 'localhost',
+            'PORT': 6379,
+            'PASSWORD': '',
+            'DATABASE': 1,
+            'SSL': False,
+        }
+    }
+    ```
+
+    **`API_TOKEN_PEPPERS`** — Required if you want to use v2 API tokens (strongly recommended). NetBox runs without it, but v2 tokens — the preferred and more secure token format — are unavailable until at least one pepper is defined. Generate a pepper value with the same script used for `SECRET_KEY`:
+
+    ```python
+    API_TOKEN_PEPPERS = {
+        1: 'your-generated-pepper-string-here',
+    }
+    ```
+
+    **`SECRET_KEY`** — A random string used as a cryptographic salt. Generate one:
+
+    ```bash
+    python3 /opt/netbox/netbox/generate_secret_key.py
+    ```
+
+    ```python
+    SECRET_KEY = 'your-generated-secret-key-here'
+    ```
+
+    <Warning>
+      In a high-availability deployment with multiple web nodes, `SECRET_KEY` must be identical across all nodes. Mismatched keys break user session persistence.
+    </Warning>
+
+    Save and close `configuration.py`.
+  </Step>
+
+  <Step title="Run the upgrade script">
+    The `upgrade.sh` script creates a Python virtual environment, installs all required packages, runs database migrations, builds offline documentation, and collects static files.
+
+    ```bash
+    sudo /opt/netbox/upgrade.sh
+    ```
+
+    If your system's default Python is not 3.12 or later, pass the path explicitly:
+
+    ```bash
+    sudo PYTHON=/usr/bin/python3.12 /opt/netbox/upgrade.sh
+    ```
+
+    <Note>
+      If you see a warning that no existing virtual environment was detected, you can safely ignore it — this is expected on a first-time installation.
+    </Note>
+  </Step>
+
+  <Step title="Create a superuser and test the application">
+    Activate the virtual environment created by the upgrade script:
+
+    ```bash
+    source /opt/netbox/venv/bin/activate
+    ```
+
+    Create an administrative account:
+
+    ```bash
+    cd /opt/netbox/netbox
+    python3 manage.py createsuperuser
+    ```
+
+    Start the development server to verify the installation:
+
+    ```bash
+    python3 manage.py runserver 0.0.0.0:8000 --insecure
+    ```
+
+    Open `http://127.0.0.1:8000/` in a browser. You should see the NetBox home page. Log in with the superuser credentials you just created.
+
+    <Warning>
+      The development server is for testing only — it is not performant or secure enough for production. Stop it with `Ctrl+C` before continuing. Do not skip this test: if NetBox is not working here, something is wrong and you should not proceed to the web server setup.
+    </Warning>
+  </Step>
+
+  <Step title="Configure gunicorn and systemd">
+    NetBox ships with a default gunicorn configuration and systemd service files.
+
+    **Copy the gunicorn configuration:**
+
+    ```bash
+    sudo cp /opt/netbox/contrib/gunicorn.py /opt/netbox/gunicorn.py
+    ```
+
+    You can edit `/opt/netbox/gunicorn.py` to change the bound address, port, or worker count. The defaults work for most installations.
+
+    **Install the systemd service files:**
+
+    ```bash
+    sudo cp -v /opt/netbox/contrib/*.service /etc/systemd/system/
+    sudo systemctl daemon-reload
+    ```
+
+    <Warning>
+      The service files assume the `netbox` user and group. If you used different names, edit the service files before enabling them.
+    </Warning>
+
+    **Enable and start the services:**
+
+    ```bash
+    sudo systemctl enable --now netbox netbox-rq
+    ```
+
+    **Verify that the services are running:**
+
+    ```bash
+    systemctl status netbox.service
+    ```
+
+    You should see `Active: active (running)`. If the service fails to start, check the logs:
+
+    ```bash
+    journalctl -eu netbox
+    ```
+  </Step>
+
+  <Step title="Set up an SSL certificate and configure nginx">
+    **Obtain an SSL certificate:**
+
+    For production, use a certificate from a trusted authority such as [Let's Encrypt](https://letsencrypt.org/getting-started/). For testing, generate a self-signed certificate:
+
+    ```bash
+    sudo openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
+      -keyout /etc/ssl/private/netbox.key \
+      -out /etc/ssl/certs/netbox.crt
+    ```
+
+    **Install and configure nginx:**
+
+    <Tabs>
+      <Tab title="nginx">
+        Install nginx:
+
+        ```bash
+        sudo apt install -y nginx
+        ```
+
+        Copy the NetBox-provided nginx configuration and enable the site. Replace `netbox.example.com` with your actual hostname (must match `ALLOWED_HOSTS` in `configuration.py`):
+
+        ```bash
+        sudo cp /opt/netbox/contrib/nginx.conf /etc/nginx/sites-available/netbox
+        sudo nano /etc/nginx/sites-available/netbox  # update server_name
+        sudo rm /etc/nginx/sites-enabled/default
+        sudo ln -s /etc/nginx/sites-available/netbox /etc/nginx/sites-enabled/netbox
+        sudo systemctl restart nginx
+        ```
+      </Tab>
+      <Tab title="Apache">
+        Install Apache:
+
+        ```bash
+        sudo apt install -y apache2
+        ```
+
+        Copy the NetBox-provided Apache configuration and enable the required modules:
+
+        ```bash
+        sudo cp /opt/netbox/contrib/apache.conf /etc/apache2/sites-available/netbox.conf
+        sudo nano /etc/apache2/sites-available/netbox.conf  # update ServerName
+        sudo a2enmod ssl proxy proxy_http headers rewrite
+        sudo a2ensite netbox
+        sudo systemctl restart apache2
+        ```
+      </Tab>
+    </Tabs>
+
+    <Warning>
+      Do not configure your HTTP server to override the `X-Frame-Options` response header set by NetBox. Some components — including rack elevation diagrams — rely on embedded objects and will break if this header is modified.
+    </Warning>
+
+    You should now be able to access NetBox at `https://netbox.example.com`.
+  </Step>
+
+</Steps>
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="502 Bad Gateway from nginx">
+    A 502 error means nginx cannot reach the gunicorn process. Check the following:
+
+    1. Confirm gunicorn is running: `systemctl status netbox` should show `active (running)`.
+    2. Confirm nginx is configured to connect to the correct port (default is 8001 in the provided `nginx.conf`).
+    3. If SELinux is active, allow HTTP proxying: `sudo setsebool -P httpd_can_network_connect 1`.
+  </Accordion>
+  <Accordion title="Cannot connect to the HTTP server at all">
+    1. Confirm nginx (or Apache) is running and listening: `systemctl status nginx`.
+    2. Check that no firewall rule is blocking port 443 (or 80) on the server.
+    3. Try connecting locally from the server itself: `curl -k https://localhost`.
+  </Accordion>
+  <Accordion title="Development server runs but upgrade.sh failed">
+    If `upgrade.sh` exited with an error, check that:
+
+    - Python 3.12+ is available (run `python3 -V`).
+    - You do not have a virtualenv active when running `sudo upgrade.sh` — run `deactivate` first if you do.
+    - PostgreSQL is running and the credentials in `configuration.py` are correct.
+  </Accordion>
+</AccordionGroup>
+
+## Upgrading an existing installation
+
+Before upgrading, always back up your database and review the release notes for breaking changes.
+
+<Steps>
+  <Step title="Download the new release">
+    Follow the same download process as the initial install, targeting the new version tag. If you installed from a release archive, update the symlink:
+
+    ```bash
+    NEWVER=4.5.0
+    OLDVER=4.4.10
+    wget https://github.com/netbox-community/netbox/archive/v$NEWVER.tar.gz
+    sudo tar -xzf v$NEWVER.tar.gz -C /opt
+    sudo cp /opt/netbox-$OLDVER/netbox/netbox/configuration.py /opt/netbox-$NEWVER/netbox/netbox/
+    sudo cp /opt/netbox-$OLDVER/local_requirements.txt /opt/netbox-$NEWVER/
+    sudo cp -pr /opt/netbox-$OLDVER/netbox/media/ /opt/netbox-$NEWVER/netbox/
+    sudo ln -sfn /opt/netbox-$NEWVER/ /opt/netbox
+    ```
+
+    If you installed from git, check out the new tag:
+
+    ```bash
+    sudo git -C /opt/netbox fetch --tags
+    sudo git -C /opt/netbox checkout v4.5.0
+    ```
+  </Step>
+  <Step title="Run the upgrade script">
+    ```bash
+    sudo /opt/netbox/upgrade.sh
+    ```
+  </Step>
+  <Step title="Restart the NetBox services">
+    ```bash
+    sudo systemctl restart netbox netbox-rq
+    ```
+  </Step>
+</Steps>
+
+<Note>
+  NetBox can generally be upgraded directly to any newer release. The one exception is crossing a major version boundary: you must first upgrade to the latest minor release of your current major version before moving to the next major version.
+</Note>

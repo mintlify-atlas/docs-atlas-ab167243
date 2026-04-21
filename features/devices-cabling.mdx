@@ -1,0 +1,145 @@
+---
+title: "DCIM: Devices, Racks, and Physical Cabling in NetBox"
+description: "Model every physical device, rack elevation, network interface, power feed, and cable path in your infrastructure with NetBox's DCIM feature set."
+---
+
+NetBox's data center infrastructure management (DCIM) capabilities let you document every piece of physical hardware in your network — from the manufacturer and device type down to individual ports, cables, and power circuits. Device types act as reusable templates so that adding a new device automatically populates all of its interfaces, ports, and bays without manual entry.
+
+## The device model
+
+NetBox uses a layered hierarchy to represent physical hardware:
+
+| Layer | Object | Purpose |
+|---|---|---|
+| 1 | **Manufacturer** | The hardware vendor (e.g., Juniper, Cisco, Arista) |
+| 2 | **Device type** | A specific make and model; holds component templates |
+| 3 | **Platform** | Operating system or software platform (e.g., Junos, IOS-XR) |
+| 4 | **Device role** | Functional role (e.g., access switch, core router, firewall) |
+| 5 | **Device** | An actual installed instance at a site, location, or rack |
+
+When you create a device from a device type, NetBox automatically instantiates all component templates defined on that type. This means a 48-port switch arrives pre-populated with 48 interfaces, two power ports, and a console port — ready for cabling.
+
+<Tip>
+The [NetBox community device type library](https://github.com/netbox-community/devicetype-library) contains pre-built definitions for thousands of real-world device models. Import them directly rather than building device types from scratch.
+</Tip>
+
+### Component types
+
+The following components can be defined on a device type and instantiated on devices:
+
+<AccordionGroup>
+  <Accordion title="Interfaces">
+    Network interfaces with configurable type (1GE copper, 10GE SFP+, 100GE QSFP28, etc.), MTU, MAC address, speed, duplex, and 802.1Q mode. Interfaces can be grouped into LAGs and assigned IP addresses and VLANs.
+  </Accordion>
+  <Accordion title="Console ports and console server ports">
+    Console ports model the serial management port on a device. Console server ports model the receptacle side on a terminal server. Connecting a cable between the two documents your out-of-band access path.
+  </Accordion>
+  <Accordion title="Power ports and power outlets">
+    Power ports are the inlets on a device (e.g., the IEC C14 receptacle on a server PSU). Power outlets are the output connectors on a PDU. Connecting a power port to a power outlet or a power feed documents the power distribution chain.
+  </Accordion>
+  <Accordion title="Pass-through ports (front and rear)">
+    Front and rear pass-through ports model patch panels. A cable terminating on a front port traces through the panel to the corresponding rear port, enabling end-to-end path tracing across patch panels.
+  </Accordion>
+  <Accordion title="Module bays and device bays">
+    Module bays hold line cards and other sub-components that share the parent device's management plane. Device bays hold child devices that operate independently (e.g., blade servers). See the modules section below for details.
+  </Accordion>
+</AccordionGroup>
+
+<Note>
+Component instantiation from a device type happens only at device creation time. Modifying a device type's templates after the fact does not retroactively update existing devices. You can always add, change, or remove components on individual devices manually or via bulk operations.
+</Note>
+
+## Racks and elevations
+
+A rack in NetBox represents a physical equipment rack at a site. Racks are defined with a height in rack units (U), a width (19-inch or 23-inch rail), and optionally outer physical dimensions for floor-plan planning.
+
+NetBox renders rack elevations as SVG diagrams, showing which rack units are occupied by which devices. Each device occupies a configurable number of Us and can be positioned at a specific U within the rack. Rack reservations let you mark units as reserved for future use without installing a device.
+
+```
+Rack: DC1-A01 (42U, 19-inch)
+  U42  Patch panel          (1U)
+  U41  Core switch          (2U)
+  U39  (reserved — future router)
+  U38  Server 1             (2U)
+  U36  Server 2             (2U)
+  ...
+```
+
+## Modules and module types
+
+Modules represent installable hardware components — such as line cards or supervisor engines — that share the parent device's management plane. Module types define the template; modules are installed into a device's module bays.
+
+A key convenience: module component names can include a `{module}` placeholder that resolves to the bay number at install time. For example, a module type with interfaces named `Gi{module}/0/1` through `Gi{module}/0/48` installed into module bay 3 creates interfaces `Gi3/0/1` through `Gi3/0/48` automatically.
+
+<Note>
+**Device bays vs. module bays**: Use device bays when the installed hardware has its own independent management plane (e.g., a blade server). Use module bays when the installed component is managed by the parent device (e.g., a line card in a chassis switch).
+</Note>
+
+## Virtual chassis and device contexts
+
+### Virtual chassis
+
+A virtual chassis groups multiple physical devices that share a single management plane — the most common example being stackable switches. One device acts as the chassis master; the others are members. All member components are visible and manageable through the master device.
+
+### Virtual device contexts
+
+A virtual device context (VDC) is a logical partition within a single physical device. Each VDC operates as an autonomous routing/switching domain but shares physical resources. Interfaces can be assigned to one or more VDCs on their device to reflect which logical contexts they serve.
+
+## Cabling
+
+NetBox models physical cables as connections between pairs of endpoints. Each cable can carry a type (CAT5e, CAT6, CAT6a, OS1/OS2 fiber, DAC, etc.), color, length, and a free-text label.
+
+NetBox enforces basic sanity checks — a network interface cannot be connected to a power outlet, for example. Either end of a cable can terminate to multiple objects of the same type, enabling multi-fiber connections to patch panels.
+
+<Tabs>
+  <Tab title="Network cables">
+    Connect an interface to another interface directly, or run through one or more patch panels by connecting to front/rear pass-through ports. NetBox traces the complete end-to-end path across any number of intermediate panels.
+
+    ```
+    sw1 ge-0/0/0 → Cable (CAT6A, 3m) → Front Port 1 [PP1] Rear Port 1 → Cable (OS2, 20m) → ge-0/0/1 sw2
+    ```
+  </Tab>
+  <Tab title="Power cables">
+    Connect a device's power port to a power outlet (on a PDU) or directly to a power feed from a power panel. NetBox traces the full power distribution path from panel to device.
+
+    ```
+    Power Panel A → Feed A1 (208V, 30A, primary) → Cable → PDU-1 Power Port
+    PDU-1 Outlet 1 → Cable → server-01 PSU0
+    PDU-1 Outlet 2 → Cable → server-01 PSU1
+    ```
+  </Tab>
+  <Tab title="Console cables">
+    Connect a device's console port to a terminal server's console server port to document your out-of-band access infrastructure.
+
+    ```
+    router-01 Console → Cable → terminal-server-01 Port 4
+    ```
+  </Tab>
+</Tabs>
+
+## Power tracking
+
+Power distribution is modeled as a two-level hierarchy: **power panels** at the top and **power feeds** below.
+
+A power panel represents a breaker panel where facility power is distributed into discrete circuits. Each power feed originates from a panel and carries electrical characteristics: supply type (AC/DC), voltage, amperage, phase, and operational status.
+
+Power feeds are typed as **primary** or **redundant**, letting you document dual-feed topologies. Connect a device's power port to a power feed via a cable to complete the circuit.
+
+<Warning>
+Only one device power port can connect directly to a power feed. If multiple devices share a feed, model a PDU as an intermediate device: run the feed into the PDU's power port, then connect the PDU's power outlets to downstream device power ports.
+</Warning>
+
+<CardGroup cols={2}>
+  <Card title="Virtualization" icon="server" href="/features/virtualization">
+    Model virtual machines that run on the physical hosts you've documented here.
+  </Card>
+  <Card title="Circuits" icon="circle-nodes" href="/features/circuits">
+    Terminate circuits directly to device interfaces via cables.
+  </Card>
+  <Card title="IPAM" icon="network-wired" href="/features/ipam">
+    Assign IP addresses to the interfaces you've cabled.
+  </Card>
+  <Card title="Wireless" icon="wifi" href="/features/wireless">
+    Assign access point interfaces to wireless LANs.
+  </Card>
+</CardGroup>

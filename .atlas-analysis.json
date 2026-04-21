@@ -1,0 +1,103 @@
+{
+  "projectType": "saas",
+  "projectName": "NetBox",
+  "projectDescription": "The premier open-source network source of truth for modeling and documenting IP address management (IPAM) and data center infrastructure management (DCIM), powering network automation at thousands of organizations worldwide.",
+  "theme": "aspen",
+  "primaryColor": "#04050c",
+  "lightColor": "#7c8484",
+  "darkColor": "#c9cacc",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "getting-started/planning",
+              "getting-started/installation",
+              "getting-started/populating-data"
+            ]
+          },
+          {
+            "group": "Core Features",
+            "pages": [
+              "features/ipam",
+              "features/devices-cabling",
+              "features/virtualization",
+              "features/circuits",
+              "features/vpn-tunnels",
+              "features/wireless"
+            ]
+          },
+          {
+            "group": "Customization",
+            "pages": [
+              "customization/custom-fields",
+              "customization/custom-scripts",
+              "customization/custom-validation",
+              "customization/export-templates",
+              "customization/event-rules"
+            ]
+          },
+          {
+            "group": "Administration",
+            "pages": [
+              "administration/configuration",
+              "administration/authentication-permissions",
+              "administration/replication-backup"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "Integrations & API",
+        "groups": [
+          {
+            "group": "API Reference",
+            "pages": [
+              "integrations/rest-api",
+              "integrations/graphql-api",
+              "integrations/webhooks",
+              "integrations/prometheus-metrics"
+            ]
+          },
+          {
+            "group": "Plugin Development",
+            "pages": [
+              "plugins/overview",
+              "plugins/models-views",
+              "plugins/rest-api",
+              "plugins/ui-components"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "IP Address Management (IPAM) with full IPv4/IPv6 parity and automatic hierarchy",
+    "Data Center Infrastructure Management (DCIM) with rack elevations and cable tracing",
+    "REST API and GraphQL API for full programmatic access",
+    "Extensible plugin framework with custom models, views, and API endpoints",
+    "Custom fields, scripts, and validation rules for tailoring NetBox to any network",
+    "Event-driven automation via webhooks and event rules",
+    "VPN tunnel and L2VPN overlay management",
+    "Virtualization and wireless network support",
+    "Single sign-on (SSO) and granular object-level permissions",
+    "Detailed automatic change logging for all objects"
+  ],
+  "publicApiSurface": [
+    "GET/POST/PUT/PATCH/DELETE /api/ipam/ — IP address, prefix, aggregate, VLAN management",
+    "GET/POST/PUT/PATCH/DELETE /api/dcim/ — Devices, racks, cables, interfaces, sites",
+    "GET/POST/PUT/PATCH/DELETE /api/virtualization/ — VMs, clusters, virtual interfaces",
+    "GET/POST/PUT/PATCH/DELETE /api/circuits/ — Circuit providers, circuits, circuit terminations",
+    "GET/POST/PUT/PATCH/DELETE /api/vpn/ — VPN tunnels, IKE/IPSec policies",
+    "GET/POST/PUT/PATCH/DELETE /api/wireless/ — Wireless LANs and links",
+    "GET/POST/PUT/PATCH/DELETE /api/extras/ — Custom fields, tags, webhooks, event rules, scripts",
+    "GET/POST/PUT/PATCH/DELETE /api/tenancy/ — Tenants and tenant groups",
+    "POST /graphql/ — GraphQL endpoint via Strawberry",
+    "GET /metrics — Prometheus metrics endpoint"
+  ]
+}

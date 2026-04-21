@@ -1,0 +1,297 @@
+---
+title: "Plugin Models, Views, and URL Registration in NetBox"
+description: "Create Django models that inherit from NetBoxModel, run migrations, and build list and detail views using NetBox's generic view classes."
+---
+
+When your plugin needs to store custom data, you define Django models in `models.py` and expose them through views in `views.py`. NetBox provides base classes for both that integrate automatically with features like tags, custom fields, change logging, and the generic CRUD UI.
+
+## Defining models
+
+### Basic Django model
+
+Every model is a Python class that maps to a database table. Fields become columns:
+
+```python title="models.py"
+from django.db import models
+
+class MyModel(models.Model):
+    foo = models.CharField(max_length=50)
+    bar = models.CharField(max_length=50)
+
+    def __str__(self):
+        return f'{self.foo} {self.bar}'
+```
+
+<Note>
+  Model names must use CapWords (PascalCase) with no underscores. Using underscores in model names causes problems with Django's permission system.
+</Note>
+
+### Inheriting from NetBoxModel
+
+To unlock NetBox features such as tags, custom fields, change logging, journaling, and export templates, inherit from `NetBoxModel` instead of `models.Model`:
+
+```python title="models.py"
+from django.db import models
+from netbox.models import NetBoxModel
+
+class RackAudit(NetBoxModel):
+    name = models.CharField(max_length=100)
+    rack = models.ForeignKey(
+        to='dcim.Rack',
+        on_delete=models.CASCADE,
+        related_name='audits',
+    )
+    passed = models.BooleanField(default=False)
+    notes = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ['name']
+
+    def __str__(self):
+        return self.name
+```
+
+`NetBoxModel` automatically adds `created` and `last_updated` timestamp fields and wires the model into NetBox's object-type registry.
+
+### Choosing the right base class
+
+NetBox provides several convenience base classes for common patterns:
+
+<CardGroup cols={2}>
+  <Card title="NetBoxModel" icon="box">
+    The foundational class. Adds timestamps and registers the model with NetBox features. Use this when no other base class fits your needs.
+  </Card>
+  <Card title="PrimaryModel" icon="star">
+    Extends `NetBoxModel` with `description`, `comments`, and ownership assignment. The right choice for most primary object types.
+  </Card>
+  <Card title="OrganizationalModel" icon="folder">
+    Adds `name` (unique), `slug` (unique), `owner`, and `description`. Use for objects whose primary job is to organize other objects.
+  </Card>
+  <Card title="NestedGroupModel" icon="sitemap">
+    Adds `name`, `slug`, a self-referential `parent` foreign key, `owner`, `description`, and `comments`. Use for recursive hierarchies like regions or locations.
+  </Card>
+</CardGroup>
+
+### Enabling individual features with mixins
+
+If you only want a subset of NetBox features, apply the specific mixin classes instead of the full `NetBoxModel`:
+
+```python title="models.py"
+from django.db import models
+from netbox.models.features import ExportTemplatesMixin, TagsMixin
+
+class MyModel(ExportTemplatesMixin, TagsMixin, models.Model):
+    name = models.CharField(max_length=100)
+    ...
+```
+
+Available mixins include `BookmarksMixin`, `ChangeLoggingMixin`, `CloningMixin`, `ContactsMixin`, `CustomFieldsMixin`, `CustomLinksMixin`, `CustomValidationMixin`, `EventRulesMixin`, `ExportTemplatesMixin`, `JobsMixin`, `JournalingMixin`, and `TagsMixin`.
+
+<Warning>
+  Only the mixin classes explicitly listed in this documentation are supported for plugin use. Other classes visible in the `netbox.models.features` module may be internal and are subject to change without notice.
+</Warning>
+
+### Using ChoiceSet for field choices
+
+For fields that accept one of a predefined set of values, use `ChoiceSet` instead of a plain choices tuple. It supports colorization and administrator-configurable overrides:
+
+```python title="choices.py"
+from utilities.choices import ChoiceSet
+
+class AuditStatusChoices(ChoiceSet):
+    key = 'RackAudit.status'
+
+    STATUS_PENDING = 'pending'
+    STATUS_PASSED = 'passed'
+    STATUS_FAILED = 'failed'
+
+    CHOICES = [
+        (STATUS_PENDING, 'Pending', 'yellow'),
+        (STATUS_PASSED, 'Passed', 'green'),
+        (STATUS_FAILED, 'Failed', 'red'),
+    ]
+```
+
+```python title="models.py"
+from django.db import models
+from netbox.models import NetBoxModel
+from .choices import AuditStatusChoices
+
+class RackAudit(NetBoxModel):
+    name = models.CharField(max_length=100)
+    status = models.CharField(
+        max_length=50,
+        choices=AuditStatusChoices,
+        default=AuditStatusChoices.STATUS_PENDING,
+    )
+```
+
+<Note>
+  For dynamic administrator configuration to work, `CHOICES` must be a mutable `list`, not a `tuple`.
+</Note>
+
+### NetBoxModel special properties
+
+Two properties on `NetBoxModel` are worth knowing:
+
+- **`docs_url`** — Override this to point users to your plugin's own documentation instead of the default `/static/docs/` path.
+- **`_netbox_private`** — Set to `True` to hide the model from the global object-type registry (e.g. when defining a behind-the-scenes helper model that should not appear in custom field dropdowns).
+
+## Database migrations
+
+After defining your models, generate and apply migrations:
+
+<Steps>
+  <Step title="Enable developer mode">
+    NetBox blocks `makemigrations` by default to protect production instances. Add this to `configuration.py` during development:
+
+    ```python title="configuration.py"
+    DEVELOPER = True
+    ```
+  </Step>
+
+  <Step title="Generate migrations">
+    Run `makemigrations` with your plugin's app label from the `netbox/` directory:
+
+    ```bash
+    ./manage.py makemigrations my_plugin
+    ```
+
+    Django outputs a migration file in `my_plugin/migrations/`.
+  </Step>
+
+  <Step title="Apply migrations">
+    ```bash
+    ./manage.py migrate my_plugin
+    ```
+  </Step>
+</Steps>
+
+## Creating views
+
+### Writing a basic view
+
+A view handles an HTTP request and returns a response. For simple custom pages, use Django's generic `View` class:
+
+```python title="views.py"
+from django.shortcuts import render
+from django.views.generic import View
+from .models import RackAudit
+
+class LatestAuditsView(View):
+    def get(self, request):
+        audits = RackAudit.objects.order_by('-created')[:10]
+        return render(request, 'my_plugin/latest_audits.html', {
+            'audits': audits,
+        })
+```
+
+### Using NetBox generic views
+
+For standard CRUD operations, subclass NetBox's generic view classes instead of writing boilerplate. This keeps your plugin consistent with the NetBox UI and reduces maintenance overhead.
+
+| Class                | Purpose                                               |
+|----------------------|-------------------------------------------------------|
+| `ObjectView`         | Display a single object's detail page                 |
+| `ObjectEditView`     | Create or edit a single object                        |
+| `ObjectDeleteView`   | Delete a single object                                |
+| `ObjectChildrenView` | List child objects in the context of a parent object  |
+| `ObjectListView`     | Display a paginated, filterable list of objects       |
+| `BulkImportView`     | Import a set of new objects from CSV or other formats |
+| `BulkEditView`       | Edit multiple objects simultaneously                  |
+| `BulkRenameView`     | Rename multiple objects                               |
+| `BulkDeleteView`     | Delete multiple objects                               |
+
+<Warning>
+  Only the view classes listed in this table are part of the supported plugin API. Other classes that may exist in `netbox.views.generic` are internal and not supported for plugin use.
+</Warning>
+
+### Example: list and edit views
+
+```python title="views.py"
+from netbox.views.generic import ObjectListView, ObjectEditView, ObjectView, ObjectDeleteView
+from utilities.views import register_model_view
+from .models import RackAudit
+from .tables import RackAuditTable
+from .forms import RackAuditForm
+
+@register_model_view(RackAudit, name='list', detail=False)
+class RackAuditListView(ObjectListView):
+    queryset = RackAudit.objects.all()
+    table = RackAuditTable
+
+@register_model_view(RackAudit)
+class RackAuditView(ObjectView):
+    queryset = RackAudit.objects.all()
+
+    def get_extra_context(self, request, instance):
+        return {
+            'recent_changes': instance.changelog.order_by('-time')[:5],
+        }
+
+@register_model_view(RackAudit, name='add', detail=False)
+@register_model_view(RackAudit, name='edit')
+class RackAuditEditView(ObjectEditView):
+    queryset = RackAudit.objects.all()
+    form = RackAuditForm
+    template_name = 'my_plugin/rackaudit_edit.html'
+
+@register_model_view(RackAudit, name='delete')
+class RackAuditDeleteView(ObjectDeleteView):
+    queryset = RackAudit.objects.all()
+```
+
+### Registering URLs
+
+Use `register_model_view()` as a decorator on each view, then wire up the URLs in `urls.py` using `get_model_urls()`:
+
+```python title="urls.py"
+from django.urls import include, path
+from utilities.urls import get_model_urls
+
+urlpatterns = [
+    # General views (list, add)
+    path('rack-audits/', include(get_model_urls('my_plugin', 'rackaudit', detail=False))),
+    # Detail views (view, edit, delete) — keyed by primary key
+    path('rack-audits/<int:pk>/', include(get_model_urls('my_plugin', 'rackaudit'))),
+]
+```
+
+This makes your views available at:
+- `/plugins/my-plugin/rack-audits/` — list view
+- `/plugins/my-plugin/rack-audits/add/` — create form
+- `/plugins/my-plugin/rack-audits/<pk>/` — detail view
+- `/plugins/my-plugin/rack-audits/<pk>/edit/` — edit form
+- `/plugins/my-plugin/rack-audits/<pk>/delete/` — delete confirmation
+
+### Attaching a custom tab to a core model view
+
+You can attach your plugin's view as a tab on any NetBox object detail page using `register_model_view()` targeting a core model, then declaring a `ViewTab` instance on the view:
+
+```python title="views.py"
+from dcim.models import Rack
+from netbox.views import generic
+from utilities.views import ViewTab, register_model_view
+from .models import RackAudit
+
+@register_model_view(Rack, name='audits', path='audits')
+class RackAuditsTab(generic.ObjectView):
+    queryset = Rack.objects.all()
+
+    tab = ViewTab(
+        label='Audits',
+        badge=lambda obj: RackAudit.objects.filter(rack=obj).count(),
+        permission='my_plugin.view_rackaudit',
+    )
+
+    def get(self, request, pk):
+        rack = self.get_object(request, pk)
+        audits = RackAudit.objects.filter(rack=rack)
+        return self.render(request, 'my_plugin/rack_audits_tab.html', {
+            'object': rack,
+            'audits': audits,
+            'tab': self.tab,
+        })
+```
+
+The `badge` callable receives the parent object and returns a count to display on the tab. The tab only appears when the user has the permission named in `permission`.

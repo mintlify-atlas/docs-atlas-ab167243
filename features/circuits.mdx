@@ -1,0 +1,119 @@
+---
+title: "Circuits: Providers, Circuit Types, and Terminations"
+description: "Track every transit, peering, and private circuit in NetBox — from provider and account details to A/Z terminations connected directly to device interfaces."
+---
+
+NetBox gives you a complete picture of your external connectivity by modeling circuit providers, individual circuits, and their physical termination points. You can connect a circuit termination directly to a device interface via a cable, enabling end-to-end path tracing from your core equipment out through the provider network.
+
+## Providers
+
+A provider is any organization that delivers internet or private connectivity to your network. This includes large carriers (AT&T, Zayo, Lumen), regional ISPs, IX operators, and internal shared services teams. Each provider record can hold:
+
+- Contact and account information
+- One or more AS numbers (linked from the IPAM module)
+- Associated provider accounts for billing segregation
+
+### Provider accounts
+
+When a single provider serves multiple business units or technologies, use **provider accounts** to subdivide circuits. A circuit can be linked to both a provider and a specific provider account, letting you group circuits by cost center, contract, or service type.
+
+### Provider networks
+
+Some provider services — MPLS VPNs, Carrier Ethernet, cloud on-ramps — are opaque networks you connect into but cannot fully document. A **provider network** represents this "black box": it has a name and belongs to a provider, but you don't model its internal topology. Use provider networks as termination points for circuits that reach into provider-managed infrastructure.
+
+```
+Provider: Zayo
+  AS Numbers: AS6461
+  Provider Networks:
+    - Zayo MPLS (MPLS backbone connecting DC1, DC2, DR1)
+  Provider Accounts:
+    - Account 12345 (Data Center Transit)
+    - Account 67890 (MPLS VPN)
+```
+
+## Circuits
+
+A circuit is a physical connection between two endpoints, installed and maintained by an external provider. An Internet fiber delivery, a dark fiber span, or an MPLS hand-off are all examples. Each circuit has:
+
+| Field | Description |
+|---|---|
+| **Circuit ID** | Provider-assigned identifier; must be unique per provider |
+| **Provider** | The carrier delivering this circuit |
+| **Provider account** | Optional sub-account grouping |
+| **Type** | User-defined (e.g., Internet Transit, Private Peering, MPLS, Dark Fiber) |
+| **Status** | Active, Planned, Provisioning, Decommissioning, Offline, etc. |
+| **Commit rate** | Contracted bandwidth in Kbps |
+| **Description / comments** | Free-text notes |
+
+<Warning>
+NetBox's circuit model represents **physical** connections only. Do not model virtual circuits (VLAN-tagged subinterfaces, GRE tunnels, etc.) here. A useful test: if you can't point to the physical cable or hand-off, it's a virtual circuit and belongs elsewhere.
+</Warning>
+
+### Circuit types
+
+Circuit types are user-defined labels that categorize circuits by function. Common examples:
+
+```
+Internet Transit
+Private Peering (IX)
+Private Peering (PNI)
+MPLS L3VPN
+MPLS VPLS
+Dark Fiber (IRU)
+Wavelength Service
+Colocation Cross-Connect
+```
+
+## Circuit terminations
+
+Each circuit has up to two terminations: **A side** and **Z side**. Each termination is independently associated with either a **site** or a **provider network**:
+
+- **Site termination**: The circuit delivers service to one of your sites. You can connect a cable from this termination to a specific device interface to document the exact hand-off point.
+- **Provider network termination**: The circuit connects into an opaque provider-managed network.
+
+<Tabs>
+  <Tab title="Point-to-point circuit (site to site)">
+```
+Circuit: ZAYO-12345 (Dark Fiber)
+  A side: DC1 (site)
+    ↳ Cable → router-dc1 xe-0/1/0
+  Z side: DC2 (site)
+    ↳ Cable → router-dc2 xe-0/1/0
+```
+  </Tab>
+  <Tab title="Internet transit (site to provider network)">
+```
+Circuit: ATT-67890 (Internet Transit, 10 Gbps)
+  A side: DC1 (site)
+    ↳ Cable → border-router-01 xe-0/0/2
+  Z side: ATT Internet Backbone (provider network)
+```
+  </Tab>
+  <Tab title="MPLS circuit (site to provider network)">
+```
+Circuit: COLT-MPLS-001 (MPLS L3VPN)
+  A side: Branch-London (site)
+    ↳ Cable → branch-rtr-lon ge-0/0/1
+  Z side: Colt MPLS Core (provider network)
+```
+  </Tab>
+</Tabs>
+
+<Tip>
+After creating a circuit termination at a site, attach a cable from the termination to the device interface where the provider hand-off physically connects. This enables NetBox's cable tracing to follow the path from your device all the way to the provider.
+</Tip>
+
+<CardGroup cols={2}>
+  <Card title="IPAM" icon="network-wired" href="/features/ipam">
+    Assign AS numbers to providers and track peering prefixes.
+  </Card>
+  <Card title="Devices and cabling" icon="plug" href="/features/devices-cabling">
+    Terminate circuits at device interfaces via cables.
+  </Card>
+  <Card title="VPN tunnels" icon="lock" href="/features/vpn-tunnels">
+    Model overlay tunnels that run across the circuits you've documented.
+  </Card>
+  <Card title="Wireless" icon="wifi" href="/features/wireless">
+    Document wireless backhaul circuits alongside wired connectivity.
+  </Card>
+</CardGroup>

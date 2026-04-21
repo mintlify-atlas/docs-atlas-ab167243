@@ -1,0 +1,251 @@
+---
+title: "Authentication, SSO, and Object Permissions in NetBox"
+description: "Configure local user accounts, LDAP, OAuth2/OIDC SSO, and NetBox's object-based permissions system to control access at the object level."
+---
+
+NetBox gives you multiple authentication options — local accounts, LDAP, and single sign-on via OAuth2 or OIDC — and pairs them with a fine-grained object-based permissions system. Permissions are not just "can this user touch devices"; they can be scoped to specific subsets of objects using JSON filter constraints. This page explains how to set up each authentication method and how to create permission assignments that match your access control requirements.
+
+## Local authentication
+
+Local user accounts live in NetBox's own database. Create and manage them under **Admin > Authentication > Users**.
+
+Every account requires a username and password. You can also set a first name, last name, and email address. When `AUTH_PASSWORD_VALIDATORS` is configured in `configuration.py`, NetBox enforces complexity rules (by default: 12 characters minimum with mixed case and digits) whenever a password is created or changed.
+
+<Steps>
+  <Step title="Create a user">
+    Navigate to **Admin > Authentication > Users** and click **Add**. Enter a username and a password that satisfies your configured validators.
+  </Step>
+  <Step title="Assign to groups">
+    Groups allow you to apply the same permissions to many users at once. Assign the user to one or more groups on the user detail form, or create groups first under **Admin > Authentication > Groups**.
+  </Step>
+  <Step title="Assign permissions">
+    Grant specific object permissions directly to the user, or rely on the groups they belong to. See [object-based permissions](#object-based-permissions) below for how to build permission assignments.
+  </Step>
+</Steps>
+
+## Remote authentication
+
+Set `REMOTE_AUTH_BACKEND` in `configuration.py` to enable an external authentication source. NetBox supports three remote backends.
+
+<Tabs>
+  <Tab title="LDAP">
+    NetBox includes a built-in LDAP backend. Point it at your directory server by setting:
+
+    ```python
+    REMOTE_AUTH_BACKEND = 'netbox.authentication.LDAPBackend'
+    ```
+
+    LDAP requires additional configuration through the `python-ldap` library and a dedicated `ldap_config.py` file. Refer to the LDAP installation documentation for the full configuration walkthrough, including binding, user search, group mapping, and TLS settings.
+
+    <Note>
+    After a successful LDAP login, NetBox creates a local user record. You can assign NetBox groups and permissions to that account like any local user.
+    </Note>
+  </Tab>
+  <Tab title="HTTP header (proxy auth)">
+    When your reverse proxy performs authentication and passes the result via HTTP headers, use the `RemoteUserBackend`:
+
+    ```python
+    REMOTE_AUTH_BACKEND = 'netbox.authentication.RemoteUserBackend'
+    ```
+
+    By default, NetBox reads the username from the `REMOTE_USER` header. Override this with `REMOTE_AUTH_HEADER`. Optionally supply profile data through:
+
+    - `REMOTE_USER_FIRST_NAME`
+    - `REMOTE_USER_LAST_NAME`
+    - `REMOTE_USER_EMAIL`
+
+    <Warning>
+    Some WSGI servers (including Gunicorn v22+) silently drop headers containing underscores. If users aren't authenticating, check Gunicorn's `header_map` setting and set it to `dangerous` if necessary.
+    </Warning>
+  </Tab>
+  <Tab title="SSO (OAuth2 / OIDC)">
+    NetBox integrates with `python-social-auth` to support many SSO providers. Set `REMOTE_AUTH_BACKEND` to the backend class for your provider:
+
+    ```python
+    # Example: Google OAuth2
+    REMOTE_AUTH_BACKEND = 'social_core.backends.google.GoogleOAuth2'
+    ```
+
+    Provider-specific credentials are set via `SOCIAL_AUTH_` prefixed parameters. You can also customize how the SSO button appears on the login page:
+
+    ```python
+    SOCIAL_AUTH_BACKEND_ATTRS = {
+        'google-oauth2': ('Sign in with Google', 'https://example.com/google-icon.png'),
+    }
+    ```
+
+    Hide the local login form when SSO is your only intended login path:
+
+    ```python
+    LOGIN_FORM_HIDDEN = True
+    ```
+
+    <Warning>
+    If `LOGIN_FORM_HIDDEN = True` and the SSO provider becomes unreachable, you will be completely locked out of NetBox. Disable this setting in `configuration.py` and restart NetBox to recover.
+    </Warning>
+  </Tab>
+</Tabs>
+
+## Configuring SSO providers
+
+The following examples show the minimum `configuration.py` entries required for three common SSO providers. In each case, restart NetBox after adding the parameters.
+
+<AccordionGroup>
+  <Accordion title="Google OAuth2">
+    **In the Google Cloud Console:**
+
+    1. Create a project for NetBox.
+    2. Under **APIs & Services > OAuth consent screen**, fill in the required fields.
+    3. Under **Credentials**, create an **OAuth 2.0 Client ID** of type "Web application."
+    4. Set the authorized redirect URI to `https://<netbox>/oauth/complete/google-oauth2/`.
+    5. Copy the Client ID and Client Secret.
+
+    **In `configuration.py`:**
+
+    ```python
+    REMOTE_AUTH_BACKEND = 'social_core.backends.google.GoogleOAuth2'
+    SOCIAL_AUTH_GOOGLE_OAUTH2_KEY    = '{CLIENT_ID}'
+    SOCIAL_AUTH_GOOGLE_OAUTH2_SECRET = '{CLIENT_SECRET}'
+    ```
+
+    <Note>
+    Google requires a publicly routable domain name in the redirect URI. IP addresses (other than `127.0.0.1`) are not permitted.
+    </Note>
+  </Accordion>
+
+  <Accordion title="Microsoft Entra ID">
+    **In the Azure portal:**
+
+    1. Under **Azure Active Directory**, go to **Add > App registration**.
+    2. Choose "Single tenant" and set the redirect URI to `https://<netbox>/oauth/complete/azuread-oauth2/` (must use `https://`).
+    3. Note the application (client) ID.
+    4. Under **Certificates & secrets**, create a new client secret and note its value.
+
+    **In `configuration.py`:**
+
+    ```python
+    REMOTE_AUTH_BACKEND = 'social_core.backends.azuread.AzureADOAuth2'
+    SOCIAL_AUTH_AZUREAD_OAUTH2_KEY    = '{APPLICATION_ID}'
+    SOCIAL_AUTH_AZUREAD_OAUTH2_SECRET = '{SECRET_VALUE}'
+    ```
+
+    If NetBox sits behind a load balancer and Azure complains that the redirect URI starts with `http://`, add:
+
+    ```python
+    SOCIAL_AUTH_REDIRECT_IS_HTTPS = True
+    ```
+  </Accordion>
+
+  <Accordion title="Okta (OIDC)">
+    **In the Okta admin portal:**
+
+    1. Go to **Applications > Applications** and click **Create App Integration**.
+    2. Select **OIDC** and **Web application**.
+    3. Set the sign-in URI to `https://<netbox>/oauth/complete/okta-openidconnect/` and the sign-out URI to `https://<netbox>/oauth/disconnect/okta-openidconnect/`.
+    4. Note the Client ID, Client Secret, and Okta domain.
+
+    **In `configuration.py`:**
+
+    ```python
+    REMOTE_AUTH_BACKEND = 'social_core.backends.okta_openidconnect.OktaOpenIdConnect'
+    SOCIAL_AUTH_OKTA_OPENIDCONNECT_KEY     = '{Client ID}'
+    SOCIAL_AUTH_OKTA_OPENIDCONNECT_SECRET  = '{Client secret}'
+    SOCIAL_AUTH_OKTA_OPENIDCONNECT_API_URL = 'https://{Okta domain}/oauth2/'
+    ```
+  </Accordion>
+</AccordionGroup>
+
+After a successful SSO login, NetBox creates or updates a local user account for the authenticated identity. You can then assign NetBox groups and permissions to that account.
+
+## Object-based permissions
+
+NetBox replaces Django's built-in permission model with an object-based permissions framework that supports four dimensions:
+
+<CardGroup cols={2}>
+  <Card title="Object types" icon="box">
+    One or more NetBox models the permission applies to (e.g., `dcim.device`, `ipam.prefix`).
+  </Card>
+  <Card title="Users and groups" icon="users">
+    One or more users or groups that receive the permission.
+  </Card>
+  <Card title="Actions" icon="bolt">
+    View, add, change, delete — or custom actions such as `run` for scripts.
+  </Card>
+  <Card title="Constraints" icon="filter">
+    An optional JSON filter that restricts the permission to a subset of objects.
+  </Card>
+</CardGroup>
+
+A permission without constraints applies to **all** objects of the specified type. Add constraints to limit scope.
+
+### Creating a permission assignment
+
+<Steps>
+  <Step title="Open the permission form">
+    Navigate to **Admin > Permissions > Object Permissions** and click **Add**.
+  </Step>
+  <Step title="Select object types">
+    Choose one or more models. For example, select `dcim > device` to grant access to device objects.
+  </Step>
+  <Step title="Assign users or groups">
+    Add the users or groups that should receive this permission. Using groups is recommended for maintainability.
+  </Step>
+  <Step title="Choose actions">
+    Check the actions to grant: **View**, **Add**, **Change**, **Delete**. For custom actions (such as running a script), enter the action name in the "Additional actions" field.
+  </Step>
+  <Step title="Define constraints (optional)">
+    Enter a JSON constraint to restrict which objects the permission covers. Leave empty to cover all objects of the selected type.
+  </Step>
+</Steps>
+
+### Writing constraint expressions
+
+Constraints follow Django ORM query filter syntax, expressed as JSON. Double underscores traverse related objects and apply lookup expressions.
+
+| Constraint | What it matches |
+|---|---|
+| `{"status": "active"}` | Objects with status = active |
+| `{"status__in": ["planned", "staged"]}` | Objects with status = planned OR staged |
+| `{"site__region__name": "EMEA"}` | Objects whose site is in the EMEA region |
+| `{"name__startswith": "Core-"}` | Objects whose name begins with `Core-` |
+| `{"vid__gte": 100, "vid__lt": 200}` | VLANs with ID 100–199 (AND) |
+
+**Logical AND** — all key-value pairs inside a single JSON object are ANDed together:
+
+```json
+{
+  "status": "active",
+  "region__name": "Americas"
+}
+```
+
+**Logical OR** — wrap multiple objects in a JSON array:
+
+```json
+[
+  {"vid__gte": 100, "vid__lt": 200},
+  {"status": "reserved"}
+]
+```
+
+When multiple separate permission assignments cover the same model, their constraints are merged with OR.
+
+### Referencing the current user
+
+Use the special token `$user` in a constraint value to refer to the authenticated user at evaluation time. This is useful for restricting users to their own objects:
+
+```json
+{"created_by": "$user"}
+```
+
+The `$user` token can only be a constraint value, not a key or a modified expression.
+
+### Default permissions
+
+To apply permissions to every authenticated user without individual assignments, use the `DEFAULT_PERMISSIONS` parameter in `configuration.py`. The built-in default allows all users to manage their own API tokens. See the [configuration reference](/administration/configuration) for the full syntax.
+
+### How permissions are enforced
+
+When a user requests a list view (e.g., `/dcim/devices/`), NetBox checks for the corresponding permission (`dcim.view_device`). If the user lacks it, NetBox returns a 403 response. If the permission exists, NetBox applies any constraints as additional query filters — the user only sees objects that match.
+
+For write operations (add, change, delete), NetBox performs the database write inside a transaction and then immediately queries for the result filtered by the permission constraints. If the saved object doesn't match the constraints, the transaction is rolled back and the user receives an error. This prevents privilege escalation through carefully crafted writes.

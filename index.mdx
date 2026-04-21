@@ -1,97 +1,65 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "NetBox: The Network Source of Truth"
+description: "NetBox is the open-source platform for modeling network infrastructure. Manage IP addresses, devices, cables, circuits, and more — all in one place."
 ---
 
-## Setting up
+NetBox is the cornerstone of modern network automation, serving as the single source of truth for your network infrastructure. It combines IP address management (IPAM) and data center infrastructure management (DCIM) into one cohesive platform, providing rich APIs so automation tools can consume your network data with confidence.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Get Started" icon="rocket" href="/introduction">
+    Learn what NetBox is, how it fits into your network automation stack, and how to plan your deployment.
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Installation" icon="server" href="/getting-started/installation">
+    Deploy NetBox on your infrastructure with PostgreSQL, Redis, and a reverse proxy.
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="REST API" icon="code" href="/integrations/rest-api">
+    Interact with all NetBox data programmatically via the full-featured REST API.
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="Plugin Development" icon="puzzle-piece" href="/plugins/overview">
+    Extend NetBox with custom models, views, API endpoints, and UI components.
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## What NetBox manages
 
-Everything you need to create world-class documentation.
+<CardGroup cols={3}>
+  <Card title="IP Address Management" icon="network-wired" href="/features/ipam">
+    Full IPv4/IPv6 parity with automatic prefix hierarchies, VRFs, VLANs, and ASN tracking.
+  </Card>
+  <Card title="Devices & Cabling" icon="server" href="/features/devices-cabling">
+    Model racks, devices, interfaces, cables, and power with SVG rack elevations and cable traces.
+  </Card>
+  <Card title="Virtualization" icon="cloud" href="/features/virtualization">
+    Track virtual machines, clusters, and virtual interfaces alongside physical infrastructure.
+  </Card>
+  <Card title="Circuits" icon="sitemap" href="/features/circuits">
+    Document data circuits, providers, and circuit terminations at sites or devices.
+  </Card>
+  <Card title="VPN & Overlays" icon="lock" href="/features/vpn-tunnels">
+    Manage VPN tunnels, IKE/IPSec policies, and Layer 2 VPN overlays.
+  </Card>
+  <Card title="Wireless" icon="wifi" href="/features/wireless">
+    Track wireless LANs, access point assignments, and point-to-point wireless links.
+  </Card>
+</CardGroup>
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+## Get up and running
 
-## Need inspiration?
+<Steps>
+  <Step title="Plan your deployment">
+    Review the [planning guide](/getting-started/planning) to understand prerequisites, architecture decisions, and how to structure your data before you begin.
+  </Step>
+  <Step title="Install NetBox">
+    Follow the [installation guide](/getting-started/installation) to set up PostgreSQL, Redis, NetBox itself, and a web server.
+  </Step>
+  <Step title="Populate your data">
+    Use the [data population guide](/getting-started/populating-data) to learn best practices for entering your network's sites, devices, prefixes, and more.
+  </Step>
+  <Step title="Connect your tools">
+    Integrate with automation platforms using the [REST API](/integrations/rest-api) or [GraphQL API](/integrations/graphql-api).
+  </Step>
+</Steps>
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+<Note>
+  Looking to explore NetBox before installing it? Try the [public demo](https://demo.netbox.dev) — no account required.
+</Note>

@@ -1,0 +1,115 @@
+---
+title: "Wireless LANs, Access Points, and Point-to-Point Links"
+description: "Document wireless LAN SSIDs with auth settings, assign access point interfaces, and model point-to-point wireless links alongside your wired infrastructure."
+---
+
+NetBox extends its physical infrastructure modeling to wireless networks. You can document every wireless LAN by SSID, authentication type, and cipher, organize them into nested groups, bind them to VLANs, and record the access point interfaces that serve each network. Point-to-point wireless links are modeled as wireless links — the wireless equivalent of a cable.
+
+## Wireless LAN groups
+
+Wireless LAN groups let you organize wireless LANs into a logical hierarchy. Groups are self-nesting, so you can build a tree that reflects your organizational structure — by site, building, floor, or service type.
+
+```
+WirelessLANGroup: Corporate
+  WirelessLANGroup: Campus-HQ
+    WirelessLAN: CORP-WIFI (SSID: corp-internal)
+    WirelessLAN: CORP-GUEST (SSID: guest)
+  WirelessLANGroup: Campus-Branch
+    WirelessLAN: BRANCH-WIFI (SSID: corp-internal)
+
+WirelessLANGroup: Warehouse
+  WirelessLAN: WH-SCANNERS (SSID: wh-rf)
+```
+
+Groups have no required fields beyond a name, making them lightweight organizational containers.
+
+## Wireless LANs
+
+A wireless LAN represents a multi-access network segment identified by a common SSID. Multiple access points can serve the same wireless LAN, and clients sharing the SSID form a single logical layer-2 broadcast domain.
+
+### Authentication settings
+
+Each wireless LAN can document its authentication configuration:
+
+| Field | Options |
+|---|---|
+| **Auth type** | Open, WEP, WPA Personal, WPA Enterprise, WPA2 Personal, WPA2 Enterprise, WPA3 Personal, WPA3 Enterprise |
+| **Auth cipher** | Auto, TKIP, AES |
+| **Auth PSK** | Pre-shared key for WPA/WPA2/WPA3 Personal |
+
+All authentication fields are optional. If you are documenting an open network, leave them blank.
+
+### VLAN binding
+
+Each wireless LAN can be bound to a specific VLAN, creating a direct mapping between the wireless SSID and the wired VLAN it extends. This is particularly useful for documenting how your wireless controller bridges wireless clients onto your wired network.
+
+```
+WirelessLAN: CORP-WIFI
+  SSID: corp-internal
+  Auth type: WPA2 Enterprise
+  Auth cipher: AES
+  VLAN: VLAN 100 (Production)
+  Group: Corporate / Campus-HQ
+```
+
+<Tip>
+Binding a wireless LAN to a VLAN does not configure your wireless controller automatically. It records the intended association in NetBox so that operators and automation scripts have a single authoritative reference.
+</Tip>
+
+## Access point interface assignments
+
+In NetBox, an access point is modeled as a standard device (with a device type defined for your AP hardware). Each radio on the AP is modeled as an interface. To document which wireless LANs a given AP radio serves, you assign the AP's interface to the appropriate wireless LAN.
+
+This creates a queryable relationship: given a wireless LAN, you can find all interfaces (and by extension, all APs and their locations) serving that SSID.
+
+```
+Device: AP-Floor3-NW (device type: Cisco Catalyst 9130AX)
+  Interface: radio0 (802.11ax 2.4 GHz)
+    Wireless LAN: CORP-WIFI
+    Wireless LAN: CORP-GUEST
+  Interface: radio1 (802.11ax 5 GHz)
+    Wireless LAN: CORP-WIFI
+```
+
+## Wireless links
+
+A wireless link models a dedicated point-to-point connection between exactly two wireless stations — for example, a building-to-building microwave backhaul or a point-to-point 60 GHz bridge. Wireless links behave like cables in NetBox but more accurately represent the nature of RF connections.
+
+Each wireless link carries:
+
+| Field | Description |
+|---|---|
+| **Interface A / Interface B** | The two device interfaces forming the link |
+| **SSID** | The radio link identifier |
+| **Status** | Connected, Planned, Decommissioning, etc. |
+| **Auth type / cipher / PSK** | Optional authentication parameters, same as wireless LANs |
+| **Distance** | Physical distance between endpoints |
+
+```
+WirelessLink: HQ-to-Annex-Backhaul
+  Status: Connected
+  SSID: bh-hq-annex-01
+  Auth type: WPA2 Personal
+  Interface A: hq-rooftop-ap0 radio0 (Site: HQ)
+  Interface B: annex-rooftop-ap0 radio0 (Site: Annex)
+  Distance: 320 m
+```
+
+<Note>
+Wireless links appear in cable trace results alongside physical cables and circuit terminations, giving you an unbroken path trace from a device in one building through the wireless backhaul to a device in another.
+</Note>
+
+<CardGroup cols={2}>
+  <Card title="Devices and cabling" icon="plug" href="/features/devices-cabling">
+    Access points are devices; wireless links complement your physical cable plant.
+  </Card>
+  <Card title="IPAM" icon="network-wired" href="/features/ipam">
+    Bind wireless LANs to VLANs and assign IP addresses to AP management interfaces.
+  </Card>
+  <Card title="Virtualization" icon="server" href="/features/virtualization">
+    Wireless clients may be VMs; model their virtual interfaces the same way.
+  </Card>
+  <Card title="Circuits" icon="circle-nodes" href="/features/circuits">
+    Document the backhaul circuits that connect your remote wireless sites.
+  </Card>
+</CardGroup>

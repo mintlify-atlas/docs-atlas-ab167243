@@ -1,0 +1,314 @@
+---
+title: "NetBox Plugins: Install, Configure, and Build Your Own"
+description: "Learn what NetBox plugins are, how to install community plugins from PyPI, configure them, and manage upgrades and removal in your instance."
+---
+
+Plugins are packaged Django apps that extend NetBox with custom models, views, REST API endpoints, navigation items, and middleware — without touching NetBox's core code. You can install community-published plugins from PyPI or build your own from scratch.
+
+## What plugins can do
+
+<CardGroup cols={2}>
+  <Card title="Add data models" icon="database">
+    Introduce new Django models backed by PostgreSQL tables to store any custom data your workflow requires.
+  </Card>
+  <Card title="Add views and URLs" icon="globe">
+    Register pages under the `/plugins` root path so users can browse and interact with your plugin's data in the web UI.
+  </Card>
+  <Card title="Inject template content" icon="code">
+    Embed custom HTML into existing NetBox object detail pages on the left, right, or bottom of the page using `PluginTemplateExtension`.
+  </Card>
+  <Card title="Extend navigation" icon="list">
+    Register new links and action buttons in the NetBox navigation menu under your plugin's own submenu or the shared Plugins menu.
+  </Card>
+  <Card title="Extend the REST API" icon="plug">
+    Add custom serializers and viewsets so your plugin's data is accessible programmatically via `/api/plugins/`.
+  </Card>
+  <Card title="Declare configuration" icon="settings">
+    Define required and optional configuration parameters that users set in `PLUGINS_CONFIG` inside `configuration.py`.
+  </Card>
+</CardGroup>
+
+## Plugin limitations
+
+Plugins operate within a clearly defined boundary. A plugin may not:
+
+- Modify, remove, or override core NetBox models
+- Register URLs outside the `/plugins` root path
+- Override or remove core templates
+- Alter or delete core NetBox configuration settings
+- Disable or hide core NetBox components
+
+<Warning>
+  Only the public plugin API documented here is stable. Internal NetBox code is subject to change without notice. Build plugins using only the officially supported components described in this documentation.
+</Warning>
+
+## Plugin structure
+
+A typical NetBox plugin follows this layout:
+
+```
+project-name/
+├── plugin_name/
+│   ├── api/
+│   │   ├── __init__.py
+│   │   ├── serializers.py
+│   │   ├── urls.py
+│   │   └── views.py
+│   ├── migrations/
+│   │   ├── __init__.py
+│   │   └── 0001_initial.py
+│   ├── templates/
+│   │   └── plugin_name/
+│   │       └── *.html
+│   ├── __init__.py
+│   ├── filtersets.py
+│   ├── models.py
+│   ├── navigation.py
+│   ├── tables.py
+│   ├── template_content.py
+│   ├── urls.py
+│   └── views.py
+├── pyproject.toml
+└── README.md
+```
+
+The `__init__.py` at the root of the plugin source directory must expose a `PluginConfig` subclass assigned to a variable named `config`. Every other module is optional — only add what your plugin actually needs.
+
+## The PluginConfig class
+
+`PluginConfig` is a NetBox-specific wrapper around Django's `AppConfig`. Define it in `__init__.py`:
+
+```python title="plugin_name/__init__.py"
+from netbox.plugins import PluginConfig
+
+class MyPluginConfig(PluginConfig):
+    name = 'my_plugin'
+    verbose_name = 'My Plugin'
+    description = 'Extends NetBox with custom rack audit data'
+    version = '1.0.0'
+    author = 'Your Name'
+    author_email = 'you@example.com'
+    base_url = 'my-plugin'
+    min_version = '4.3.0'
+    max_version = '4.5.x'
+    required_settings = ['audit_interval']
+    default_settings = {
+        'audit_interval': 30,
+        'notify_on_failure': True,
+    }
+
+config = MyPluginConfig
+```
+
+<AccordionGroup>
+  <Accordion title="PluginConfig attributes reference">
+
+| Attribute             | Description                                                                 |
+|-----------------------|-----------------------------------------------------------------------------|
+| `name`                | Raw plugin name; must match the source directory name                       |
+| `verbose_name`        | Human-readable display name                                                 |
+| `version`             | Semantic version string (e.g. `1.2.3`)                                      |
+| `release_track`       | Alternate track identifier (e.g. `dev`, `beta`)                             |
+| `description`         | Short summary of the plugin's purpose                                       |
+| `author`              | Plugin author's name                                                        |
+| `author_email`        | Plugin author's public email address                                        |
+| `base_url`            | URL prefix under `/plugins/`; defaults to `name` if omitted                 |
+| `required_settings`   | List of config keys the user must provide in `PLUGINS_CONFIG`               |
+| `default_settings`    | Dict of config keys and their default values                                |
+| `django_apps`         | Additional Django apps to load alongside the plugin                         |
+| `min_version`         | Minimum compatible NetBox version                                           |
+| `max_version`         | Maximum compatible NetBox version                                           |
+| `middleware`          | List of middleware classes to append after NetBox's built-in middleware      |
+| `queues`              | List of custom background task queue names to create                        |
+| `template_extensions` | Dotted path to template extension classes (default: `template_content.template_extensions`) |
+| `menu_items`          | Dotted path to menu items list (default: `navigation.menu_items`)           |
+| `search_extensions`   | Dotted path to search index classes (default: `search.indexes`)             |
+| `graphql_schema`      | Dotted path to GraphQL schema class (default: `graphql.schema`)             |
+
+  </Accordion>
+</AccordionGroup>
+
+<Tip>
+  Access any plugin configuration value at runtime using `get_plugin_config()`:
+
+  ```python
+  from netbox.plugins import get_plugin_config
+
+  interval = get_plugin_config('my_plugin', 'audit_interval')
+  ```
+</Tip>
+
+## Packaging with pyproject.toml
+
+Your plugin ships as a standard Python package. Use `pyproject.toml` to declare build metadata:
+
+```toml title="pyproject.toml"
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "netbox-my-plugin"
+version = "1.0.0"
+authors = [
+    {name = "Your Name", email = "you@example.com"},
+]
+description = "Extends NetBox with custom rack audit data."
+readme = "README.md"
+requires-python = ">=3.12.0"
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: 3.12",
+]
+```
+
+## Installing a plugin
+
+<Steps>
+  <Step title="Activate the NetBox virtual environment">
+    All plugin installation must happen inside NetBox's virtual environment so Django can discover the package.
+
+    ```bash
+    source /opt/netbox/venv/bin/activate
+    ```
+  </Step>
+
+  <Step title="Install the Python package">
+    Install from PyPI or a local editable path:
+
+    <Tabs>
+      <Tab title="From PyPI">
+        ```bash
+        pip install netbox-my-plugin
+        ```
+      </Tab>
+      <Tab title="Local development">
+        Run this from the plugin's project root to install in editable mode so changes take effect immediately:
+
+        ```bash
+        pip install -e .
+        ```
+      </Tab>
+    </Tabs>
+  </Step>
+
+  <Step title="Enable the plugin in configuration.py">
+    Add the plugin's Python module name (the `name` value from its `PluginConfig`) to the `PLUGINS` list:
+
+    ```python title="configuration.py"
+    PLUGINS = [
+        'my_plugin',
+    ]
+    ```
+  </Step>
+
+  <Step title="Configure the plugin">
+    If the plugin requires or accepts configuration, add a matching entry under `PLUGINS_CONFIG`:
+
+    ```python title="configuration.py"
+    PLUGINS_CONFIG = {
+        'my_plugin': {
+            'audit_interval': 60,
+            'notify_on_failure': False,
+        }
+    }
+    ```
+
+    Consult the plugin's documentation for all available parameters. Any key listed in the plugin's `required_settings` must be present or NetBox will raise an `ImproperlyConfigured` error on startup.
+  </Step>
+
+  <Step title="Run database migrations">
+    Apply any schema migrations the plugin provides:
+
+    ```bash
+    cd /opt/netbox/netbox/
+    python manage.py migrate
+    ```
+  </Step>
+
+  <Step title="Collect static files">
+    Copy plugin static assets (JS, CSS, images) to the static root:
+
+    ```bash
+    python manage.py collectstatic
+    ```
+  </Step>
+
+  <Step title="Restart the WSGI service">
+    Reload NetBox and the RQ worker processes to activate the plugin:
+
+    ```bash
+    sudo systemctl restart netbox netbox-rq
+    ```
+  </Step>
+</Steps>
+
+## Discovering community plugins
+
+The [NetBox community](https://github.com/netbox-community/netbox) maintains a curated list of published plugins. NetBox Labs also runs a **Plugin Certification Program** for plugin authors who want to establish a co-maintainer relationship and assure commercial supportability. You can find the program details at the [NetBox Plugin Certification Program wiki page](https://github.com/netbox-community/netbox/wiki/Plugin-Certification-Program).
+
+If you are starting a new plugin from scratch, the [Cookiecutter NetBox Plugin](https://github.com/netbox-community/cookiecutter-netbox-plugin) template generates all the boilerplate directories and files automatically.
+
+## Upgrading a plugin
+
+<Steps>
+  <Step title="Upgrade the package">
+    ```bash
+    source /opt/netbox/venv/bin/activate
+    pip install --upgrade netbox-my-plugin
+    ```
+  </Step>
+  <Step title="Apply any new migrations">
+    ```bash
+    cd /opt/netbox/netbox/
+    python manage.py migrate
+    ```
+  </Step>
+  <Step title="Collect updated static files">
+    ```bash
+    python manage.py collectstatic
+    ```
+  </Step>
+  <Step title="Restart services">
+    ```bash
+    sudo systemctl restart netbox netbox-rq
+    ```
+  </Step>
+</Steps>
+
+<Tip>
+  Maintain a `COMPATIBILITY.md` file in your plugin project listing which plugin versions are compatible with which NetBox versions. This helps users choose the right plugin release when upgrading NetBox.
+
+  ```markdown title="COMPATIBILITY.md"
+  | Release | Min NetBox | Max NetBox |
+  |---------|------------|------------|
+  | 1.2.0   | 4.4.0      | 4.5.x      |
+  | 1.1.0   | 4.3.0      | 4.4.x      |
+  | 1.0.0   | 4.3.0      | 4.3.x      |
+  ```
+</Tip>
+
+## Removing a plugin
+
+<Steps>
+  <Step title="Remove the plugin from PLUGINS">
+    Delete the entry from both `PLUGINS` and `PLUGINS_CONFIG` in `configuration.py`.
+  </Step>
+  <Step title="Remove the Python package">
+    ```bash
+    source /opt/netbox/venv/bin/activate
+    pip uninstall netbox-my-plugin
+    ```
+  </Step>
+  <Step title="Restart services">
+    ```bash
+    sudo systemctl restart netbox netbox-rq
+    ```
+  </Step>
+</Steps>
+
+<Warning>
+  Removing a plugin does not automatically drop its database tables or delete its data. If the plugin introduced models, you must manually remove those tables or create a migration to do so before uninstalling.
+</Warning>

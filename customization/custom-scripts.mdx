@@ -1,0 +1,331 @@
+---
+title: "Custom Scripts: Automate NetBox Workflows with Python"
+description: "Write Python scripts that run inside NetBox to bulk-create objects, validate data integrity, or synchronize records from external systems via the UI or API."
+---
+
+Custom scripts give you a way to execute arbitrary Python logic directly inside NetBox. You use them to automate repetitive tasks—provisioning a new branch site, creating a block of IP reservations, importing data from an external CMDB, or running integrity checks across your entire device inventory. Scripts live outside the NetBox codebase, so you can update them without touching the core application.
+
+<Warning>
+  Custom scripts have unrestricted database access and can modify or delete any object in NetBox. Only install and run scripts from sources you trust, and use NetBox's permission system to control who can execute them.
+</Warning>
+
+## Writing a script
+
+Every custom script must inherit from `extras.scripts.Script`. At minimum, your class needs a `run()` method:
+
+```python
+from extras.scripts import Script
+
+class MyScript(Script):
+
+    def run(self, data, commit):
+        pass
+```
+
+The `run()` method receives two arguments:
+
+- `data` — a dictionary of all variable values submitted through the web form
+- `commit` — a boolean indicating whether database changes will be saved
+
+## Script metadata
+
+Define a nested `Meta` class to give your script a human-readable name and description:
+
+```python
+class NewBranchScript(Script):
+
+    class Meta(Script.Meta):
+        name = "New Branch"
+        description = "Provision a new branch site with access switches"
+        field_order = ['site_name', 'switch_count', 'switch_model']
+        commit_default = False
+        scheduling_enabled = True
+        job_timeout = 300
+```
+
+<AccordionGroup>
+  <Accordion title="name">
+    Human-readable script name shown in the UI. Defaults to the class name.
+  </Accordion>
+  <Accordion title="description">
+    Brief description of what the script does, shown on the scripts list page.
+  </Accordion>
+  <Accordion title="field_order">
+    List of variable names that controls the order in which form fields are rendered. Fields not listed appear last. Ignored if `fieldsets` is defined.
+  </Accordion>
+  <Accordion title="fieldsets">
+    Groups form fields under named headings. When defined, `field_order` is ignored and any variable not listed in a fieldset is hidden from the form.
+
+    ```python
+    fieldsets = (
+        ('Site details', ('site_name', 'region')),
+        ('Hardware', ('switch_count', 'switch_model')),
+    )
+    ```
+  </Accordion>
+  <Accordion title="commit_default">
+    Set to `False` to leave the "commit changes" checkbox unchecked by default. Useful for scripts you want users to dry-run first.
+  </Accordion>
+  <Accordion title="scheduling_enabled">
+    Set to `False` to disable scheduled and recurring execution. The script can only be run immediately.
+  </Accordion>
+  <Accordion title="job_timeout">
+    Maximum runtime in seconds. Defaults to `RQ_DEFAULT_TIMEOUT` if not set.
+  </Accordion>
+</AccordionGroup>
+
+## Accepting user input with variables
+
+Declare class-level variables to generate a web form automatically. Each variable type maps to a specific form widget.
+
+<CardGroup cols={2}>
+  <Card title="StringVar" icon="text">
+    Single-line text. Options: `min_length`, `max_length`, `regex`.
+  </Card>
+  <Card title="TextVar" icon="align-left">
+    Multi-line text of any length.
+  </Card>
+  <Card title="IntegerVar" icon="hash">
+    Whole number. Options: `min_value`, `max_value`.
+  </Card>
+  <Card title="DecimalVar" icon="calculator">
+    Decimal number. Options: `min_value`, `max_value`, `max_digits`, `decimal_places`.
+  </Card>
+  <Card title="BooleanVar" icon="toggle-left">
+    True/false checkbox.
+  </Card>
+  <Card title="ChoiceVar / MultiChoiceVar" icon="list">
+    Dropdown from a predefined list of `(value, label)` tuples.
+  </Card>
+  <Card title="ObjectVar / MultiObjectVar" icon="box">
+    Select one or more NetBox objects. Supports `query_params` to filter available choices.
+  </Card>
+  <Card title="IPAddressVar / IPNetworkVar" icon="network">
+    IPv4 or IPv6 address or network prefix. Returns `netaddr` objects.
+  </Card>
+  <Card title="DateVar / DateTimeVar" icon="calendar">
+    Calendar date or full timestamp. Returns `datetime` objects.
+  </Card>
+  <Card title="FileVar" icon="upload">
+    File upload, available in memory for the duration of script execution only.
+  </Card>
+</CardGroup>
+
+All variables share these common options: `default`, `description`, `label`, `required`, `widget`.
+
+### Filtering ObjectVar choices
+
+Use `query_params` to restrict which objects appear in the dropdown. You can reference other form fields by prefixing the variable name with `$`:
+
+```python
+region = ObjectVar(model=Region)
+site = ObjectVar(
+    model=Site,
+    query_params={
+        'region_id': '$region'
+    }
+)
+```
+
+## Logging
+
+Use logging methods to report progress and results. Messages appear on the **Output** tab after execution. Pass an optional object as the second argument to link the message to a specific record.
+
+| Method | Use |
+|--------|-----|
+| `self.log_debug(message, obj=None)` | Verbose diagnostic output |
+| `self.log_info(message, obj=None)` | General informational messages |
+| `self.log_success(message, obj=None)` | Successful operations |
+| `self.log_warning(message, obj=None)` | Non-fatal issues worth noting |
+| `self.log_failure(message, obj=None)` | Failed checks or operations |
+
+Log messages support Markdown formatting. Calling a log method without a message increments the counter without producing a visible output line.
+
+## Test methods
+
+Scripts can define test methods that run automatically alongside `run()`. Any method whose name starts with `test_` is detected and executed. This is useful for data-integrity validation:
+
+```python
+from dcim.choices import DeviceStatusChoices
+from dcim.models import ConsolePort
+from extras.scripts import Script
+
+class DeviceConnectionsReport(Script):
+    description = "Validate minimum physical connections for each active device"
+
+    def test_console_connection(self):
+        active = DeviceStatusChoices.STATUS_ACTIVE
+        for port in ConsolePort.objects.prefetch_related('device').filter(
+            device__status=active
+        ):
+            if not port.connected_endpoints:
+                self.log_failure(
+                    f"No console connection defined for {port.name}",
+                    port.device,
+                )
+            elif not port.connection_status:
+                self.log_warning(
+                    f"Console connection for {port.name} marked as planned",
+                    port.device,
+                )
+            else:
+                self.log_success("Passed", port.device)
+```
+
+## Error handling
+
+To abort a script cleanly without printing a full stack trace, raise `AbortScript`:
+
+```python
+from utilities.exceptions import AbortScript
+
+if not data['site_name']:
+    raise AbortScript("Site name is required")
+```
+
+For change logging correctness, snapshot an object before modifying it:
+
+```python
+if obj.pk and hasattr(obj, 'snapshot'):
+    obj.snapshot()
+
+obj.status = 'active'
+obj.full_clean()
+obj.save()
+```
+
+## Full working example
+
+This script creates a planned site and a configurable number of access switches, then returns a CSV summary.
+
+```python
+from django.utils.text import slugify
+
+from dcim.choices import DeviceStatusChoices, SiteStatusChoices
+from dcim.models import Device, DeviceRole, DeviceType, Manufacturer, Site
+from extras.scripts import Script, StringVar, IntegerVar, ObjectVar
+
+
+class NewBranchScript(Script):
+
+    class Meta(Script.Meta):
+        name = "New Branch"
+        description = "Provision a new branch site"
+        field_order = ['site_name', 'switch_count', 'switch_model']
+
+    site_name = StringVar(description="Name of the new site")
+    switch_count = IntegerVar(description="Number of access switches to create")
+    manufacturer = ObjectVar(model=Manufacturer, required=False)
+    switch_model = ObjectVar(
+        description="Access switch model",
+        model=DeviceType,
+        query_params={'manufacturer_id': '$manufacturer'}
+    )
+
+    def run(self, data, commit):
+        site = Site(
+            name=data['site_name'],
+            slug=slugify(data['site_name']),
+            status=SiteStatusChoices.STATUS_PLANNED,
+        )
+        site.full_clean()
+        site.save()
+        self.log_success(f"Created new site: {site}")
+
+        switch_role = DeviceRole.objects.get(name='Access Switch')
+        for i in range(1, data['switch_count'] + 1):
+            switch = Device(
+                device_type=data['switch_model'],
+                name=f'{site.slug}-switch{i}',
+                site=site,
+                status=DeviceStatusChoices.STATUS_PLANNED,
+                role=switch_role,
+            )
+            switch.full_clean()
+            switch.save()
+            self.log_success(f"Created new switch: {switch}")
+
+        output = ['name,make,model']
+        for switch in Device.objects.filter(site=site):
+            output.append(','.join([
+                switch.name,
+                switch.device_type.manufacturer.name,
+                switch.device_type.model,
+            ]))
+
+        return '\n'.join(output)
+```
+
+## Running scripts
+
+<Tabs>
+  <Tab title="Web UI">
+    Navigate to **Customization > Scripts**, open the script you want to run, fill in the form, and click **Run Script**. You can also schedule execution for a future time. Cancel a scheduled run by deleting the associated job result.
+
+    Prefill form fields by appending query parameters to the script URL:
+
+    ```
+    https://<netbox>/extras/scripts/<script_id>/?site_name=Branch42&switch_count=3
+    ```
+
+    For `ObjectVar` fields, pass the object's primary key:
+
+    ```
+    https://<netbox>/extras/scripts/<script_id>/?switch_model=7
+    ```
+  </Tab>
+  <Tab title="REST API">
+    Send a POST request to the script's endpoint with form data and the `commit` flag:
+
+    ```bash
+    curl -X POST \
+      -H "Authorization: Token $TOKEN" \
+      -H "Content-Type: application/json" \
+      -H "Accept: application/json; indent=4" \
+      http://netbox/api/extras/scripts/example.NewBranchScript/ \
+      --data '{"data": {"site_name": "Branch42", "switch_count": 3}, "commit": true}'
+    ```
+
+    To schedule a run, add `schedule_at` with an ISO datetime string to the request body.
+  </Tab>
+  <Tab title="CLI">
+    Run scripts directly from the management command:
+
+    ```bash
+    python3 manage.py runscript \
+      --commit \
+      --loglevel info \
+      --data '{"site_name": "Branch42", "switch_count": 3}' \
+      example.NewBranchScript
+    ```
+  </Tab>
+</Tabs>
+
+## Uploading scripts via the API
+
+Upload a script module file with a `multipart/form-data` POST to `/api/extras/scripts/upload/`. The caller needs `extras.add_scriptmodule` and `core.add_managedfile` permissions:
+
+```bash
+curl -X POST \
+  -H "Authorization: Token $TOKEN" \
+  -H "Accept: application/json; indent=4" \
+  -F "file=@/path/to/myscript.py" \
+  http://netbox/api/extras/scripts/upload/
+```
+
+## Accessing request data
+
+The current HTTP request is available as `self.request`. Use it to record who ran the script or where the request originated:
+
+```python
+username = self.request.user.username
+ip_address = (
+    self.request.META.get('HTTP_X_FORWARDED_FOR')
+    or self.request.META.get('REMOTE_ADDR')
+)
+self.log_info(f"Running as {username} from {ip_address}")
+```
+
+<Note>
+  Running a script requires the `extras.run_script` permission in addition to permissions on the `Extras > Script`, `Extras > Script Module`, and `Core > Managed File` object types.
+</Note>

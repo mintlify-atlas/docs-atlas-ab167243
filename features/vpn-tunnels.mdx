@@ -1,0 +1,163 @@
+---
+title: "VPN Tunnels, IKE/IPSec Policies, and L2VPN Overlays"
+description: "Document GRE, IP-in-IP, and IPSec tunnels with full IKE and IPSec policy modeling, plus VXLAN, VPLS, and MPLS L2VPN overlays tied to interfaces and VLANs."
+---
+
+NetBox models private tunnels and overlay networks as first-class objects, letting you document encryption parameters, tunnel endpoints, and L2VPN assignments alongside the rest of your network inventory. Tunnels can terminate on device interfaces or virtual machine interfaces, and L2VPN instances tie overlays directly to VLANs or specific interfaces.
+
+## Tunnels
+
+A tunnel represents a logical point-to-point or point-to-multipoint private connection formed across your network. Supported encapsulation types include GRE, IP-in-IP, and IPSec (with additional user-defined types available). Each tunnel carries:
+
+| Field | Description |
+|---|---|
+| **Name** | Human-readable identifier |
+| **Encapsulation** | GRE, IP-in-IP, IPSec transport, IPSec tunnel, etc. |
+| **Status** | Active, Planned, Disabled, etc. |
+| **Group** | Optional user-defined organizational grouping |
+| **Tunnel ID** | Optional numeric identifier (e.g., VXLAN VNI) |
+| **IPSec profile** | Links to IKE/IPSec policy configuration (IPSec tunnels) |
+
+### Tunnel terminations
+
+Each tunnel has two or more **tunnel terminations** that identify the interfaces where the tunnel logically begins and ends. A termination can point to either a device interface or a virtual machine interface.
+
+```
+Tunnel: HQ-to-Branch-IPSec
+  Encapsulation: IPSec tunnel
+  Status: Active
+
+  Termination 1:
+    Interface: router-hq xe-0/0/1.0 (Device)
+    Outside IP: 203.0.113.1/30
+
+  Termination 2:
+    Interface: branch-vr0 ge-0/0/0.0 (VirtualMachine)
+    Outside IP: 198.51.100.5/30
+```
+
+## IPSec and IKE
+
+NetBox includes a structured model for documenting IPSec and IKE configuration. The hierarchy moves from individual cryptographic proposals up to policies, then to a combined profile that you attach to a tunnel.
+
+### IKE proposals and policies
+
+An **IKE proposal** defines a single set of phase-1 cryptographic parameters:
+
+- Authentication method (pre-shared key, RSA certificates, etc.)
+- Encryption algorithm (AES-128, AES-256, 3DES, etc.)
+- Authentication algorithm (SHA-1, SHA-256, SHA-384, etc.)
+- Diffie-Hellman group (2, 5, 14, 19, 20, 24, etc.)
+- SA lifetime (seconds)
+
+An **IKE policy** groups one or more IKE proposals together and adds:
+
+- IKE version (v1 or v2)
+- Pre-shared key (for PSK authentication)
+- Mode (main or aggressive, for IKEv1)
+
+### IPSec proposals and policies
+
+An **IPSec proposal** defines a single set of phase-2 (child SA) parameters:
+
+- Encryption algorithm
+- Authentication algorithm
+- SA lifetime (seconds or kilobytes)
+
+An **IPSec policy** groups one or more IPSec proposals and specifies the PFS (perfect forward secrecy) DH group.
+
+### IPSec profiles
+
+An **IPSec profile** combines one IKE policy with one IPSec policy into a reusable configuration object. Assign an IPSec profile to a tunnel to document the full encryption and authentication configuration for that tunnel in one place.
+
+```
+IKE Proposals:
+  AES256-SHA256-DH14:
+    Auth: pre-shared-keys
+    Encryption: AES-256-CBC
+    Auth algo: HMAC-SHA-256-128
+    DH group: 14
+    Lifetime: 86400s
+
+IKE Policy: CORP-IKEv2
+  Version: 2
+  Proposals: [AES256-SHA256-DH14]
+  Pre-shared key: ••••••••
+
+IPSec Proposals:
+  AES256-SHA256-ESP:
+    Encryption: AES-256-CBC
+    Auth algo: HMAC-SHA-256-128
+    Lifetime: 3600s
+
+IPSec Policy: CORP-IPSEC
+  Proposals: [AES256-SHA256-ESP]
+  PFS group: 14
+
+IPSec Profile: CORP-PROFILE
+  IKE policy: CORP-IKEv2
+  IPSec policy: CORP-IPSEC
+
+Tunnel: HQ-to-Branch-IPSec
+  IPSec profile: CORP-PROFILE
+```
+
+<Tip>
+Define IKE and IPSec proposals once, then reuse them across multiple policies and profiles. This mirrors how most network operating systems handle IKE/IPSec configuration and keeps your NetBox records aligned with your actual device configs.
+</Tip>
+
+## L2VPN and overlay networks
+
+NetBox models L2VPN and overlay networks — VXLAN, EVPN, VPLS, MPLS — as **L2VPN** instances. Each L2VPN has a type and an optional unique identifier (e.g., a VXLAN VNI or VPLS VCID).
+
+Like VRFs, L2VPN instances can be assigned BGP **import and export route targets**, enabling you to document the control-plane policy for EVPN-based overlays.
+
+### L2VPN types
+
+| Type | Use case |
+|---|---|
+| VPLS | Layer 2 VPN using LDP or BGP signaling over MPLS |
+| VPWS | Point-to-point Layer 2 circuit over MPLS |
+| VXLAN | UDP-encapsulated overlay (data center fabric) |
+| VXLAN-EVPN | VXLAN with BGP EVPN control plane |
+| MPLS EVPN | EVPN over MPLS |
+| EP-LAN | Ethernet Private LAN (MEF service) |
+| Other | User-defined overlay type |
+
+### L2VPN terminations
+
+**L2VPN terminations** bind the overlay to specific network objects. Each termination points to either:
+
+- A **VLAN** (associating an entire VLAN with the overlay)
+- A **device interface** or **VM interface** (associating a specific port with the overlay)
+
+```
+L2VPN: VXLAN-100 (VXLAN-EVPN)
+  VNI: 100
+  Import RT: 65000:100
+  Export RT: 65000:100
+
+  Terminations:
+    - VLAN 100 @ DC1 (VLAN Group: DC1-Access)
+    - VLAN 100 @ DC2 (VLAN Group: DC2-Access)
+    - leaf-01 Ethernet1/1 (device interface)
+```
+
+<Note>
+L2VPN terminations create the link between your overlay documentation and the underlying infrastructure. If a VLAN or interface is already assigned elsewhere in NetBox, attaching it to an L2VPN termination adds the overlay context without replacing the existing assignment.
+</Note>
+
+<CardGroup cols={2}>
+  <Card title="IPAM" icon="network-wired" href="/features/ipam">
+    VRFs and route targets share the same BGP RT model used by L2VPNs.
+  </Card>
+  <Card title="Devices and cabling" icon="plug" href="/features/devices-cabling">
+    Tunnel terminations point to the device interfaces where tunnels originate.
+  </Card>
+  <Card title="Virtualization" icon="server" href="/features/virtualization">
+    Tunnels can terminate on VM interfaces, not just physical device interfaces.
+  </Card>
+  <Card title="Circuits" icon="circle-nodes" href="/features/circuits">
+    Tunnels often run over the circuits you've documented in NetBox.
+  </Card>
+</CardGroup>

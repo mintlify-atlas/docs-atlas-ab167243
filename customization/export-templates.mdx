@@ -1,0 +1,128 @@
+---
+title: "Export Templates: Generate Custom Output with Jinja2"
+description: "Write Jinja2 export templates to produce CSV, plain text, Nagios configs, or any other format from your NetBox object lists on demand."
+---
+
+Export templates let you define exactly how NetBox formats a list of objects when a user clicks **Export**. You write a Jinja2 template, associate it with an object type, and NetBox renders it against the live queryset whenever someone requests that export. Use export templates to generate inventory CSVs, network monitoring configs, provisioning scripts, or any other text-based output your workflow needs.
+
+<Warning>
+  Export templates are rendered using user-submitted Jinja2 code. Only grant permission to create or modify export templates to users you trust.
+</Warning>
+
+## Creating an export template
+
+<Steps>
+  <Step title="Open the export templates list">
+    Navigate to **Customization > Export Templates** and click **Add**.
+  </Step>
+  <Step title="Name and assign an object type">
+    Give the template a name (note: `table` is reserved for internal use) and select the object type it applies to. Once saved, the template appears under the **Export** button on that object type's list view.
+  </Step>
+  <Step title="Write your Jinja2 template">
+    Enter your template body. Use the `queryset` variable to iterate over the objects.
+  </Step>
+  <Step title="Set MIME type and file extension (optional)">
+    The default MIME type is `text/plain`. Set `text/csv` for CSV output, `text/html` for HTML, and so on. The file extension controls the filename offered to the browser on download.
+  </Step>
+  <Step title="Configure attachment behavior">
+    Enable **As attachment** to prompt the browser to download the rendered output as a file. Disable it to display the output inline in the browser—useful for HTML previews.
+  </Step>
+</Steps>
+
+## Template context
+
+Your template has access to these variables:
+
+| Variable | Description |
+|----------|-------------|
+| `queryset` | The full list of objects returned for the current view |
+
+Iterate over `queryset` in a `for` loop and access any attribute by name:
+
+```jinja2
+{% for rack in queryset %}
+Rack: {{ rack.name }}
+Site: {{ rack.site.name }}
+Height: {{ rack.u_height }}U
+{% endfor %}
+```
+
+### Accessing custom fields
+
+Use the `cf` shortcut to read custom field values without going through `custom_field_data`:
+
+```jinja2
+{% for device in queryset %}
+{{ device.name }},{{ device.cf.support_ticket }},{{ device.cf.cost_center }}
+{% endfor %}
+```
+
+### Accessing config context data
+
+Call `get_config_context()` on each object to retrieve its merged config context:
+
+```jinja2
+{% for server in queryset %}
+{% set data = server.get_config_context() %}
+syslog: {{ data.syslog }}
+ntp: {{ data.ntp_servers | join(', ') }}
+{% endfor %}
+```
+
+## Real-world example: Nagios host configuration
+
+This template generates a Nagios `define host` block for every device that has an active status and a primary IP address assigned:
+
+```jinja2
+{% for device in queryset %}{% if device.status and device.primary_ip %}define host{
+        use                     generic-switch
+        host_name               {{ device.name }}
+        address                 {{ device.primary_ip.address.ip }}
+}
+{% endif %}{% endfor %}
+```
+
+The output looks like this:
+
+```text
+define host{
+        use                     generic-switch
+        host_name               switch1
+        address                 192.0.2.1
+}
+define host{
+        use                     generic-switch
+        host_name               switch2
+        address                 192.0.2.2
+}
+```
+
+## CSV example: VLAN inventory
+
+```jinja2
+id,name,vid,site,tenant,status
+{% for vlan in queryset %}{{ vlan.id }},{{ vlan.name }},{{ vlan.vid }},{{ vlan.site.name if vlan.site else '' }},{{ vlan.tenant.name if vlan.tenant else '' }},{{ vlan.status }}
+{% endfor %}
+```
+
+Set the MIME type to `text/csv` and the file extension to `csv` so the browser treats it as a spreadsheet download.
+
+## REST API export
+
+When `LOGIN_REQUIRED` is enabled, you cannot access export templates through the browser without a session. Use the REST API instead—append the `export` query parameter with your template name to the model's list endpoint:
+
+```
+GET /api/dcim/sites/?export=MyTemplateName
+```
+
+The response body contains only the rendered template output, not a JSON envelope.
+
+```bash
+curl -H "Authorization: Token $TOKEN" \
+  "http://netbox/api/dcim/sites/?export=NagiosHosts" \
+  -o nagios_hosts.cfg
+```
+
+<Tip>
+  Jinja2 gives you access to filters like `| upper`, `| lower`, `| join`, `| default`, and `| replace`. Use them to clean up output without modifying the underlying data.
+</Tip>

@@ -1,0 +1,321 @@
+---
+title: "Plugin UI Components: Navigation, Templates, and Layouts"
+description: "Add navigation menus, inject content into NetBox object detail pages, build custom page layouts with panels, and attach dashboard widgets to your plugin."
+---
+
+NetBox gives plugins several hooks to integrate with the web UI without touching core templates. You can register navigation menus and menu items, inject content into existing object detail pages using template extensions, attach custom tabs to core model views, and compose full page layouts from declarative panel components.
+
+<Note>
+  UI layout components (`Layout`, `Row`, `Column`, `Panel`, and related classes) were introduced in **NetBox v4.5**. Set `min_version = '4.5.0'` in your `PluginConfig` before using any of these resources. These components are currently in **beta** and the API may change in future releases.
+</Note>
+
+## Navigation menus
+
+### Registering a dedicated plugin menu
+
+If your plugin has several sections of functionality, give it its own top-level navigation menu. Declare a `menu` variable in `navigation.py` pointing to a `PluginMenu` instance:
+
+```python title="navigation.py"
+from netbox.plugins import PluginMenu, PluginMenuItem, PluginMenuButton
+from netbox.choices import ButtonColorChoices
+
+audit_list_item = PluginMenuItem(
+    link='plugins:my_plugin:rackaudit_list',
+    link_text='Rack Audits',
+    buttons=(
+        PluginMenuButton(
+            link='plugins:my_plugin:rackaudit_add',
+            title='Add Audit',
+            icon_class='mdi mdi-plus-thick',
+            color=ButtonColorChoices.GREEN,
+        ),
+    ),
+)
+
+report_item = PluginMenuItem(
+    link='plugins:my_plugin:audit_report',
+    link_text='Audit Report',
+)
+
+menu = PluginMenu(
+    label='Rack Audits',
+    groups=(
+        ('Audits', (audit_list_item,)),
+        ('Reports', (report_item,)),
+    ),
+    icon_class='mdi mdi-clipboard-check',
+)
+```
+
+`PluginMenu` attributes:
+
+| Attribute    | Required | Description                                           |
+|--------------|----------|-------------------------------------------------------|
+| `label`      | Yes      | Text displayed as the menu heading                    |
+| `groups`     | Yes      | Iterable of `(group_label, items)` two-tuples         |
+| `icon_class` | No       | CSS class name for the menu icon (Material Design Icons) |
+
+<Tip>
+  Find available icon names at [Material Design Icons](https://materialdesignicons.com/). Use the `mdi mdi-<icon-name>` CSS class format.
+</Tip>
+
+### Using the shared Plugins menu
+
+For plugins with only a few items, skip the dedicated menu and add items to the shared "Plugins" submenu instead. Declare a `menu_items` variable instead of `menu`:
+
+```python title="navigation.py"
+from netbox.plugins import PluginMenuItem, PluginMenuButton
+from netbox.choices import ButtonColorChoices
+
+menu_items = (
+    PluginMenuItem(
+        link='plugins:my_plugin:rackaudit_list',
+        link_text='Rack Audits',
+        permissions=['my_plugin.view_rackaudit'],
+        buttons=(
+            PluginMenuButton(
+                link='plugins:my_plugin:rackaudit_add',
+                title='Add',
+                icon_class='mdi mdi-plus-thick',
+                color=ButtonColorChoices.GREEN,
+                permissions=['my_plugin.add_rackaudit'],
+            ),
+        ),
+    ),
+)
+```
+
+### PluginMenuItem and PluginMenuButton attributes
+
+<AccordionGroup>
+  <Accordion title="PluginMenuItem attributes">
+
+| Attribute       | Required | Description                                                  |
+|-----------------|----------|--------------------------------------------------------------|
+| `link`          | Yes      | Named URL path the menu item links to                        |
+| `link_text`     | Yes      | Text presented to the user                                   |
+| `permissions`   | No       | List of permissions required to display this link            |
+| `auth_required` | No       | Show only to authenticated users (default: `True`)           |
+| `staff_only`    | No       | Show only to superusers                                      |
+| `buttons`       | No       | Iterable of `PluginMenuButton` instances                     |
+
+  </Accordion>
+  <Accordion title="PluginMenuButton attributes">
+
+| Attribute     | Required | Description                                                          |
+|---------------|----------|----------------------------------------------------------------------|
+| `link`        | Yes      | Named URL path the button links to                                   |
+| `title`       | Yes      | Tooltip text shown on hover                                          |
+| `icon_class`  | Yes      | CSS class for the button icon                                        |
+| `color`       | No       | One of the choices from `ButtonColorChoices`                         |
+| `permissions` | No       | List of permissions required to display this button                  |
+
+  </Accordion>
+</AccordionGroup>
+
+<Note>
+  Buttons on a menu item are only shown when the user has permission to view the menu item's link, regardless of the button's own `permissions` setting.
+</Note>
+
+## Template extensions
+
+Template extensions let you inject custom HTML into the detail pages of any NetBox model — without modifying any core templates. Subclass `PluginTemplateExtension` in `template_content.py`, specify which models to target, and override the rendering methods you need.
+
+### Available injection points
+
+| Method              | View        | Injects content…                                       |
+|---------------------|-------------|--------------------------------------------------------|
+| `head()`            | All         | Into the HTML `<head>` block                           |
+| `navbar()`          | All         | Inside the top navigation bar                          |
+| `list_buttons()`    | List view   | As buttons at the top of the list page                 |
+| `buttons()`         | Object view | As buttons at the top of the detail page               |
+| `alerts()`          | Object view | At the top of the detail page body                     |
+| `left_page()`       | Object view | On the left column of the detail page                  |
+| `right_page()`      | Object view | On the right column of the detail page                 |
+| `full_width_page()` | Object view | Across the full width at the bottom of the detail page |
+
+### Example: showing a count on the Site detail page
+
+```python title="template_content.py"
+from netbox.plugins import PluginTemplateExtension
+from .models import RackAudit
+
+class SiteAuditCount(PluginTemplateExtension):
+    models = ['dcim.site']
+
+    def right_page(self):
+        site = self.context['object']
+        return self.render(
+            'my_plugin/inc/site_audit_count.html',
+            extra_context={
+                'audit_count': RackAudit.objects.filter(rack__site=site).count(),
+                'failed_count': RackAudit.objects.filter(
+                    rack__site=site, passed=False
+                ).count(),
+            },
+        )
+
+template_extensions = [SiteAuditCount]
+```
+
+The `models` attribute accepts a list of `'<app_label>.<model_name>'` strings. Omit `models` entirely to run the extension on every supported view.
+
+Inside your extension, `self.context` provides:
+- `object` — the object being viewed (object views only)
+- `model` — the model class (list views only)
+- `request` — the current `HttpRequest`
+- `settings` — global NetBox settings
+- `config` — your plugin's configuration parameters
+
+### Registering template extensions
+
+NetBox looks for a list named `template_extensions` in `template_content.py` by default. You can override the module path in your `PluginConfig`:
+
+```python title="__init__.py"
+class MyPluginConfig(PluginConfig):
+    name = 'my_plugin'
+    template_extensions = 'my_plugin.extensions.template_extensions'
+    ...
+```
+
+## Custom tabs on object detail pages
+
+Attach a full custom view as a tab on any NetBox model's detail page by using `register_model_view()` with a tab name and declaring a `ViewTab` on the view class:
+
+```python title="views.py"
+from dcim.models import Site
+from netbox.views import generic
+from utilities.views import ViewTab, register_model_view
+from .models import RackAudit
+
+@register_model_view(Site, name='rack_audits', path='rack-audits')
+class SiteRackAuditsView(generic.ObjectView):
+    queryset = Site.objects.all()
+
+    tab = ViewTab(
+        label='Rack Audits',
+        badge=lambda obj: RackAudit.objects.filter(rack__site=obj).count(),
+        permission='my_plugin.view_rackaudit',
+    )
+
+    def get(self, request, pk):
+        site = self.get_object(request, pk)
+        audits = RackAudit.objects.filter(rack__site=site).select_related('rack')
+        return self.render(request, 'my_plugin/site_rack_audits.html', {
+            'object': site,
+            'audits': audits,
+            'tab': self.tab,
+        })
+```
+
+The `badge` callable receives the parent object instance and returns a number displayed on the tab. The tab is hidden from users who lack the permission defined in `permission`.
+
+## Page layouts (NetBox v4.5+)
+
+For views that your plugin owns entirely, you can use NetBox's declarative layout system to compose pages from rows, columns, and panels — eliminating most custom HTML.
+
+### Defining a layout
+
+Attach a `Layout` instance to your `ObjectView` subclass:
+
+```python title="views.py"
+from netbox.ui import layout
+from netbox.views import generic
+from utilities.views import register_model_view
+from .models import RackAudit
+
+@register_model_view(RackAudit)
+class RackAuditView(generic.ObjectView):
+    queryset = RackAudit.objects.all()
+
+    layout = layout.Layout(
+        layout.Row(
+            layout.Column('audit_details'),
+            layout.Column('rack_info'),
+        ),
+        layout.Row(
+            layout.Column('audit_history'),
+        ),
+    )
+```
+
+<Note>
+  Layouts are currently supported only for `generic.ObjectView` subclasses.
+</Note>
+
+### Built-in panel types
+
+Place panel instances inside `layout.Column()` to fill the page with structured content:
+
+<CardGroup cols={2}>
+  <Card title="ObjectAttributesPanel" icon="list">
+    Renders a table of named object attributes. Combine with attribute classes like `TextAttr`, `ChoiceAttr`, and `RelatedObjectAttr`.
+  </Card>
+  <Card title="RelatedObjectsPanel" icon="link">
+    Displays a count and link list of objects related to the current object.
+  </Card>
+  <Card title="ObjectsTablePanel" icon="table">
+    Embeds a full objects table filtered by a callable that receives the page context.
+  </Card>
+  <Card title="TemplatePanel" icon="code">
+    Renders an arbitrary Django template inside the panel body for fully custom content.
+  </Card>
+  <Card title="CommentsPanel" icon="message-square">
+    Displays the object's `comments` field with Markdown rendering.
+  </Card>
+  <Card title="JSONPanel" icon="braces">
+    Pretty-prints a JSON field value.
+  </Card>
+</CardGroup>
+
+### Example: custom panel with context
+
+Subclass `Panel` to build a panel that injects extra context into its template:
+
+```python title="panels.py"
+from django.utils.translation import gettext_lazy as _
+from netbox.ui.panels import Panel
+from .models import RackAudit
+
+class RecentFailuresPanel(Panel):
+    template_name = 'my_plugin/panels/recent_failures.html'
+    title = _('Recent Failures')
+
+    def get_context(self, context):
+        obj = context['object']
+        return {
+            **super().get_context(context),
+            'failures': RackAudit.objects.filter(
+                rack=obj, passed=False
+            ).order_by('-created')[:5],
+        }
+```
+
+### Adding actions to a panel
+
+Attach `PanelAction` instances to a panel to render buttons in the panel header:
+
+```python title="views.py"
+from django.utils.translation import gettext_lazy as _
+from netbox.ui import actions, panels
+
+audits_panel = panels.ObjectsTablePanel(
+    model='my_plugin.RackAudit',
+    title=_('Rack Audits'),
+    filters={'rack_id': lambda ctx: ctx['object'].pk},
+    actions=[
+        actions.AddObject(
+            'my_plugin.RackAudit',
+            url_params={'rack': lambda ctx: ctx['object'].pk},
+        ),
+    ],
+)
+```
+
+Available action classes:
+
+| Class             | Description                                      |
+|-------------------|--------------------------------------------------|
+| `LinkAction`      | A plain hyperlink rendered as a panel header button |
+| `AddObject`       | Shortcut to the add/create URL for a model       |
+| `CopyContent`     | A button that copies content to the clipboard    |

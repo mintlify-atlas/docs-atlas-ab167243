@@ -1,0 +1,182 @@
+---
+title: "NetBox Plugin REST API: Serializers, Viewsets, and Routes"
+description: "Expose your plugin's models over NetBox's REST API by creating serializers, viewsets, and registering URL routes with NetBoxRouter."
+---
+
+NetBox's REST API is built on [Django REST Framework](https://www.django-rest-framework.org/) (DRF). Adding API endpoints for your plugin follows the same three-part pattern used throughout NetBox itself: a serializer that converts model instances to and from JSON, a viewset that handles HTTP methods, and a router that maps URL paths to the viewset.
+
+## Code layout
+
+Separate API code into its own `api/` subdirectory. This keeps serializers, views, and URLs distinct and makes larger plugins easy to navigate:
+
+```
+my_plugin/
+├── api/
+│   ├── __init__.py
+│   ├── serializers.py
+│   ├── urls.py
+│   └── views.py
+├── models.py
+└── ...
+```
+
+The `api/__init__.py` file can re-export everything from the submodules for convenient imports elsewhere, but this is optional.
+
+## Serializers
+
+A serializer defines which fields from your model are included in API responses and accepted in API requests. Use `NetBoxModelSerializer` to inherit automatic support for tags, custom fields, and the standard `url` and `display` fields that every NetBox object exposes.
+
+### Basic serializer
+
+```python title="api/serializers.py"
+from rest_framework import serializers
+from netbox.api.serializers import NetBoxModelSerializer
+from my_plugin.models import RackAudit
+
+class RackAuditSerializer(NetBoxModelSerializer):
+
+    class Meta:
+        model = RackAudit
+        fields = ('id', 'url', 'display', 'name', 'rack', 'status', 'passed', 'notes',
+                  'tags', 'custom_fields', 'created', 'last_updated')
+        brief_fields = ('id', 'url', 'display', 'name', 'status')
+```
+
+The `brief_fields` tuple defines which fields appear in the compact nested representation of this object when it is embedded inside another serializer. Prior to NetBox v4.x, you needed a separate nested serializer class — `brief_fields` replaces that pattern.
+
+### Serializer with a nested related object
+
+When your model has a foreign key to another NetBox model, include the related serializer and pass `nested=True` to get the compact representation:
+
+```python title="api/serializers.py"
+from rest_framework import serializers
+from netbox.api.serializers import NetBoxModelSerializer
+from dcim.api.serializers import RackSerializer
+from my_plugin.models import RackAudit
+
+class RackAuditSerializer(NetBoxModelSerializer):
+    rack = RackSerializer(nested=True)
+
+    class Meta:
+        model = RackAudit
+        fields = ('id', 'url', 'display', 'name', 'rack', 'status',
+                  'passed', 'notes', 'tags', 'custom_fields', 'created', 'last_updated')
+        brief_fields = ('id', 'url', 'display', 'name', 'status')
+```
+
+### Choosing the right serializer base class
+
+If your model inherits from one of NetBox's convenience base classes, use the matching serializer:
+
+| Model class           | Serializer base class                                    |
+|-----------------------|----------------------------------------------------------|
+| `NetBoxModel`         | `netbox.api.serializers.NetBoxModelSerializer`           |
+| `PrimaryModel`        | `netbox.api.serializers.PrimaryModelSerializer`          |
+| `OrganizationalModel` | `netbox.api.serializers.OrganizationalModelSerializer`   |
+| `NestedGroupModel`    | `netbox.api.serializers.NestedGroupModelSerializer`      |
+
+## Viewsets
+
+A viewset handles all HTTP request types for a given model — `GET` (list and retrieve), `POST` (create), `PATCH`/`PUT` (update), and `DELETE` — in a single class. NetBox's `NetBoxModelViewSet` extends DRF's `ModelViewSet` to add bulk operations and NetBox-specific object validation.
+
+```python title="api/views.py"
+from netbox.api.viewsets import NetBoxModelViewSet
+from my_plugin.models import RackAudit
+from .serializers import RackAuditSerializer
+
+class RackAuditViewSet(NetBoxModelViewSet):
+    queryset = RackAudit.objects.prefetch_related('rack', 'tags')
+    serializer_class = RackAuditSerializer
+```
+
+You typically only need one viewset per model. Define `queryset` and `serializer_class` — that is all `NetBoxModelViewSet` requires to provide full CRUD plus bulk endpoints.
+
+<Tip>
+  You do not need to call `select_related()` or `prefetch_related()` on the queryset for fields that your serializer declares. NetBox serializers handle prefetching dynamically for their declared fields. Only prefetch relations that you access outside the serializer — for example, in `get_queryset()` overrides or custom filter logic.
+</Tip>
+
+## Routers and URL registration
+
+DRF routers automatically generate URL patterns from a viewset. Use `NetBoxRouter` — NetBox's thin wrapper around DRF's `DefaultRouter` — to stay consistent with the rest of the API:
+
+```python title="api/urls.py"
+from netbox.api.routers import NetBoxRouter
+from .views import RackAuditViewSet
+
+router = NetBoxRouter()
+router.register('rack-audits', RackAuditViewSet)
+
+urlpatterns = router.urls
+```
+
+This registers two URL patterns:
+- `/api/plugins/my-plugin/rack-audits/` — list and create
+- `/api/plugins/my-plugin/rack-audits/<id>/` — retrieve, update, and delete
+
+<Note>
+  The `api/urls.py` file **must** define a variable named `urlpatterns`. NetBox discovers the plugin's API URLs through this variable.
+</Note>
+
+### Connecting the API URLs to the plugin
+
+NetBox automatically looks for `api/urls.py` inside your plugin package when it loads the plugin. You do not need to add anything extra to your `PluginConfig` for the API URLs to be picked up, as long as `api/urls.py` exists and exposes `urlpatterns`.
+
+## Complete example
+
+Here is a minimal but complete implementation for a `RackAudit` model:
+
+<CodeGroup>
+
+```python api/serializers.py
+from netbox.api.serializers import NetBoxModelSerializer
+from dcim.api.serializers import RackSerializer
+from my_plugin.models import RackAudit
+
+class RackAuditSerializer(NetBoxModelSerializer):
+    rack = RackSerializer(nested=True)
+
+    class Meta:
+        model = RackAudit
+        fields = (
+            'id', 'url', 'display',
+            'name', 'rack', 'status', 'passed', 'notes',
+            'tags', 'custom_fields', 'created', 'last_updated',
+        )
+        brief_fields = ('id', 'url', 'display', 'name', 'status')
+```
+
+```python api/views.py
+from netbox.api.viewsets import NetBoxModelViewSet
+from my_plugin.models import RackAudit
+from .serializers import RackAuditSerializer
+
+class RackAuditViewSet(NetBoxModelViewSet):
+    queryset = RackAudit.objects.all()
+    serializer_class = RackAuditSerializer
+```
+
+```python api/urls.py
+from netbox.api.routers import NetBoxRouter
+from .views import RackAuditViewSet
+
+router = NetBoxRouter()
+router.register('rack-audits', RackAuditViewSet)
+
+urlpatterns = router.urls
+```
+
+</CodeGroup>
+
+With these three files in place, the following endpoints are live:
+
+| Method        | URL                                               | Action          |
+|---------------|---------------------------------------------------|-----------------|
+| `GET`         | `/api/plugins/my-plugin/rack-audits/`             | List objects    |
+| `POST`        | `/api/plugins/my-plugin/rack-audits/`             | Create object   |
+| `GET`         | `/api/plugins/my-plugin/rack-audits/<id>/`        | Retrieve object |
+| `PUT`/`PATCH` | `/api/plugins/my-plugin/rack-audits/<id>/`        | Update object   |
+| `DELETE`      | `/api/plugins/my-plugin/rack-audits/<id>/`        | Delete object   |
+
+<Warning>
+  The examples above cover the minimal reference implementation. They do not address authentication, permission scoping, rate limiting, or filtering. Consult the Django REST Framework documentation for guidance on those concerns.
+</Warning>

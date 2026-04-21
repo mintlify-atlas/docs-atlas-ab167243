@@ -1,0 +1,86 @@
+---
+title: "What is NetBox? Open-Source Network Source of Truth"
+description: "Learn what NetBox is, its design philosophy, and how it fits into your network automation stack as the authoritative source of infrastructure data."
+---
+
+NetBox is an open-source platform built specifically for network engineers and operators. It combines IP address management (IPAM) and data center infrastructure management (DCIM) into a single, unified system — serving as the authoritative record of what your network looks like and how it should be configured. Born at DigitalOcean in 2015 and open-sourced in 2016, NetBox is now stewarded by [NetBox Labs](https://netboxlabs.com/) and a community of volunteer maintainers, and is used by thousands of organizations as the backbone of their network automation pipelines.
+
+## What NetBox does
+
+NetBox covers the full breadth of physical and logical network infrastructure. At its core, it models the real world: not just what equipment exists, but how it is physically connected, which addresses are assigned to which interfaces, and which circuits carry which traffic.
+
+<CardGroup cols={2}>
+  <Card title="IP address management" icon="network-wired" href="/features/ipam">
+    Full IPv4/IPv6 parity with prefix hierarchies, VRFs with route targets, VLANs, ASN tracking, and automatic next-available prefix/IP allocation.
+  </Card>
+  <Card title="Devices and cabling" icon="server" href="/features/devices-cabling">
+    Model racks, devices, interfaces, and cables with SVG rack elevations and end-to-end cable traces. Supports power distribution and breakout cables.
+  </Card>
+  <Card title="Virtualization" icon="cloud" href="/features/virtualization">
+    Track virtual machines, clusters, and VM interfaces alongside your physical infrastructure in a unified data model.
+  </Card>
+  <Card title="Circuits" icon="sitemap" href="/features/circuits">
+    Document data circuits, providers, provider accounts, and circuit terminations tied to sites or devices.
+  </Card>
+  <Card title="VPN and overlays" icon="lock" href="/features/vpn-tunnels">
+    Manage VPN tunnels, IKE and IPSec policies, Layer 2 VPN overlays, and FHRP groups (VRRP, HSRP, and others).
+  </Card>
+  <Card title="Wireless" icon="wifi" href="/features/wireless">
+    Track wireless LANs, access point assignments, and point-to-point wireless links in the same system as your wired infrastructure.
+  </Card>
+</CardGroup>
+
+## What NetBox is not
+
+NetBox deliberately limits its scope to source-of-truth data. It is not a replacement for the following tools:
+
+- **Network monitoring** — NetBox does not poll devices, collect metrics, or send alerts.
+- **DNS or DHCP server** — NetBox records IP allocations, but does not serve DNS or DHCP responses.
+- **Configuration management** — NetBox does not push configuration to devices. It _feeds_ configuration management systems with authoritative data.
+- **Facilities management** — Physical space, power, and environmental systems beyond the rack level are outside its scope.
+
+That said, NetBox is designed to populate these external tools. Its REST API and webhooks make it straightforward to push NetBox data into monitoring platforms, provisioning systems, and IPAM tools that need an authoritative data source.
+
+## Design philosophy
+
+Three principles guide every decision in NetBox's data model and feature set.
+
+**Replicate the real world.** The data model is built to reflect how networks actually work. IP addresses are assigned to specific interfaces on a device, not to the device itself. An interface can hold multiple IPs. Cables connect specific ports. This fidelity is what makes NetBox useful as an automation source.
+
+**Serve as a source of truth.** NetBox represents the *desired* state of a network, not its current operational state. Automated live-state imports are strongly discouraged — all data should be reviewed by a human before it enters NetBox. This discipline is what makes NetBox trustworthy enough to drive automation.
+
+**Keep it simple.** When given a choice between an 80% solution and a much more complex complete solution, NetBox favors simplicity. A lean codebase with a low learning curve means operators can actually use it rather than fighting it.
+
+## Application stack
+
+NetBox is a Django application backed by PostgreSQL, with Redis providing caching and background task queuing. It runs as a WSGI service behind an HTTP reverse proxy.
+
+| Layer | Component |
+|---|---|
+| HTTP service | nginx or Apache |
+| WSGI service | gunicorn or uWSGI |
+| Application | Django / Python 3.12+ |
+| Database | PostgreSQL 14+ |
+| Task queuing | Redis 4.0+ / django-rq |
+
+<Note>
+  NetBox requires PostgreSQL. MySQL and other relational databases are not supported. If you are evaluating NetBox before committing to a self-hosted installation, the [NetBox Cloud Free Plan](https://netboxlabs.com/free-netbox-cloud/) gives you a fully configured instance in minutes.
+</Note>
+
+## Extending NetBox
+
+When the built-in data model does not cover your needs, NetBox provides two extension mechanisms:
+
+- **Custom fields** — Add extra data fields to almost any object type without writing code. Use these for attributes like inventory IDs, contract numbers, or any site-specific metadata.
+- **Plugins** — Introduce entirely new models, views, and API endpoints. The [NetBox plugin directory](https://netbox.dev/plugins/) lists community-built plugins covering everything from MPLS circuits to rack PDU monitoring.
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Plan your deployment" icon="map" href="/getting-started/planning">
+    Understand prerequisites, deployment options, and how to structure your data model before you start importing.
+  </Card>
+  <Card title="Install NetBox" icon="terminal" href="/getting-started/installation">
+    Step-by-step instructions for setting up PostgreSQL, Redis, NetBox, and a web server.
+  </Card>
+</CardGroup>

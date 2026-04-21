@@ -1,0 +1,169 @@
+---
+title: "Planning Your NetBox Deployment: Prerequisites and Strategy"
+description: "Plan a successful NetBox deployment by auditing existing data sources, setting prerequisites, choosing a topology, and mapping your object creation order."
+---
+
+Before you install NetBox or import a single record, time spent planning pays back many times over. A well-planned deployment starts with clean, validated data, a clear understanding of what NetBox will own versus what other tools will own, and a creation order that respects the dependencies between NetBox's object types. This guide walks you through each planning step so your migration is smooth and your source of truth is trustworthy from day one.
+
+## Prerequisites
+
+Confirm that your environment meets the minimum requirements before proceeding.
+
+| Dependency | Minimum version |
+|---|---|
+| Python | 3.12 |
+| PostgreSQL | 14 |
+| Redis | 4.0 |
+
+<Warning>
+  NetBox requires PostgreSQL 14 or later. MySQL and other relational databases are **not** supported. If your current PostgreSQL version is below 14, upgrade it before installing NetBox.
+</Warning>
+
+For high-availability deployments, you will also need a shared storage backend (such as Amazon S3 via `django-storages`) and a shared Redis instance accessible by all NetBox web nodes. The `SECRET_KEY` in `configuration.py` must be identical across all nodes.
+
+## Planning workflow
+
+<Steps>
+  <Step title="Identify your current sources of truth">
+    A source of truth is any data store that is agreed upon as authoritative for a given domain. Before bringing NetBox in, catalog every source of truth your organization already uses.
+
+    Common examples:
+    - A spreadsheet tracking IP prefix allocations
+    - A wiki page listing rack assignments
+    - A CMDB tracking device lifecycles
+    - Tribal knowledge — an engineer who "just knows"
+
+    For each domain of infrastructure data, ask two questions:
+    1. Is there a single agreed-upon source that everyone treats as correct?
+    2. Is the scope of that source well-defined?
+
+    You are likely to find at least one of these problems:
+    - **Multiple conflicting sources** — Several spreadsheet versions circulating with contradictory data.
+    - **Undefined domains** — Different teams use different tools for the same purpose with no agreed authority.
+    - **Inaccessible formats** — Free-form wiki notes that cannot be parsed or exported reliably.
+    - **No source of truth at all** — IP addresses are assigned from memory with no record kept.
+
+    Documenting these gaps *before* you import anything is what separates a useful NetBox deployment from a new home for stale, unreliable data.
+  </Step>
+
+  <Step title="Decide what belongs in NetBox">
+    The general rule: if NetBox has a purpose-built model for it, it belongs in NetBox. Racks, devices, cables, prefixes, VLANs, circuits — these are exactly what NetBox was designed to hold.
+
+    You will eventually hit the edges of NetBox's built-in data model. At that point you have options:
+
+    - **Custom fields** — Most models support custom fields for data that does not fit a built-in attribute (for example, an "inventory ID" on a device).
+    - **Plugins** — Community and commercial plugins can introduce entirely new models with full API and UI support. See the [plugin directory](https://netbox.dev/plugins/).
+    - **Leave it elsewhere** — It is entirely valid to use NetBox only for IPAM, or only for DCIM, and integrate with other authoritative systems for other domains. What matters is that everyone agrees which tool owns which domain.
+
+    <Tip>
+      NetBox is under active development. If a model you need does not exist yet, check the [GitHub issues](https://github.com/netbox-community/netbox/issues) to see if it is planned, or submit a feature request with your use case.
+    </Tip>
+  </Step>
+
+  <Step title="Validate your existing data">
+    The most important step before any import is validation. NetBox enforces data integrity — it will reject malformed IP addresses, duplicate records, and broken relationships — but it cannot tell you whether a cable *should* be there, or whether a device is in the right rack. That judgment requires a human.
+
+    Follow these practices before you import:
+
+    - **Start with clean, structured data.** Export your existing sources to JSON or CSV. These formats are portable, diffable, and easy to load into NetBox's bulk import.
+    - **Define custom validation rules first.** NetBox supports custom validation rules you can configure before any data arrives. For example, enforce a device naming scheme (`[a-z]{3}-[a-z]{2}-[0-9]{2}`) so non-conforming records are rejected at import time.
+    - **Use custom scripts for patterned data.** If your data follows a pattern — for example, every branch site gets VLANs 101–105 — write a NetBox custom script to generate that data automatically rather than encoding it in a CSV. Scripts cannot "miss" a row.
+
+    <Warning>
+      GIGO — garbage in, garbage out — applies directly to a source of truth. Importing unvalidated data into NetBox just moves your data quality problem into a new system. Take the time to validate first.
+    </Warning>
+  </Step>
+
+  <Step title="Map your object creation order">
+    NetBox's object types have dependencies: you cannot create a device without first creating its device type, and you cannot create a device type without first creating its manufacturer. Starting with an empty database, follow this order to avoid blocked imports.
+
+    | Priority | Object types |
+    |---|---|
+    | 1 | Tenant groups and tenants |
+    | 2 | Regions, site groups, sites, and locations |
+    | 3 | Rack roles and racks |
+    | 4 | Manufacturers, device types, and module types |
+    | 5 | Platforms and device roles |
+    | 6 | Devices and modules |
+    | 7 | Providers, provider accounts, and provider networks |
+    | 8 | Circuit types and circuits |
+    | 9 | Wireless LAN groups and wireless LANs |
+    | 10 | Route targets and VRFs |
+    | 11 | RIRs and aggregates |
+    | 12 | IP/VLAN roles |
+    | 13 | Prefixes, IP ranges, and IP addresses |
+    | 14 | VLAN groups and VLANs |
+    | 15 | Cluster types, cluster groups, and clusters |
+    | 16 | Virtual machines and VM interfaces |
+
+    <Note>
+      Several object types support self-nesting — regions can contain regions, locations can contain locations. This lets you model both countries and cities as regions, with cities nested inside their respective countries.
+    </Note>
+
+    The dependency graphs below show the key relationships between models.
+
+    **Sites, racks, and devices**
+
+    ```
+    Region ──► Region (self-nesting)
+    SiteGroup ──► SiteGroup (self-nesting)
+    Region + SiteGroup ──► Site
+    Site ──► Location ──► Rack ──► Device
+    Manufacturer ──► DeviceType ──► Device
+    DeviceRole + Platform ──► Device
+    Device + ModuleType ──► Module
+    Device + Module ──► Interface
+    ```
+
+    **IPAM**
+
+    ```
+    RouteTarget ──► VRF
+    RIR ──► Aggregate ──► Prefix
+    VRF ──► Prefix ──► IPRange + IPAddress
+    Role ──► Prefix + IPRange + VLAN
+    VLANGroup ──► VLAN
+    ```
+
+    **Circuits**
+
+    ```
+    Provider + CircuitType ──► Circuit ──► CircuitTermination
+    Provider ──► ProviderNetwork
+    ```
+  </Step>
+
+  <Step title="Choose a deployment topology">
+    For most organizations, a single NetBox node backed by a local PostgreSQL instance and a local Redis instance is the right starting point. Add complexity only when you have a concrete requirement for it.
+
+    **Standalone (recommended for most deployments)**
+    - Single web node running gunicorn
+    - PostgreSQL on the same host or a dedicated database server
+    - Redis on the same host
+    - nginx or Apache as the reverse proxy
+
+    **High-availability**
+    - Multiple web nodes behind a load balancer
+    - Shared `SECRET_KEY` across all nodes (required for session consistency)
+    - External PostgreSQL cluster (streaming replication or managed service)
+    - Shared Redis instance accessible by all web nodes
+    - Shared file storage (S3 or equivalent) for uploaded media
+
+    <Tip>
+      If you want to skip self-hosting entirely, [NetBox Cloud](https://netboxlabs.com/free-netbox-cloud/) provides a fully managed NetBox instance. The free tier is available with no time limit.
+    </Tip>
+  </Step>
+</Steps>
+
+## Next steps
+
+Once you have completed your planning, you are ready to install NetBox.
+
+<CardGroup cols={2}>
+  <Card title="Install NetBox" icon="terminal" href="/getting-started/installation">
+    Step-by-step instructions covering PostgreSQL, Redis, the NetBox application, gunicorn, and nginx.
+  </Card>
+  <Card title="Populate your data" icon="database" href="/getting-started/populating-data">
+    Best practices for entering data into a fresh NetBox instance — manual, CSV bulk import, scripting, and REST API.
+  </Card>
+</CardGroup>

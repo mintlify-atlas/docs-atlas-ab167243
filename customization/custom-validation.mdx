@@ -1,0 +1,191 @@
+---
+title: "Custom Validation: Enforce Data Quality Rules in NetBox"
+description: "Add validation rules to any NetBox model — enforce naming patterns, required fields, and business logic using YAML config or a Python CustomValidator class."
+---
+
+NetBox validates every object before writing it to the database, checking things like field formatting and referential integrity. Custom validation lets you layer your own rules on top of that built-in validation. You might require that every site name matches your naming convention, that all active devices have a platform assigned, or that no device gets saved without a description when its status is active.
+
+Custom validators run _after_ NetBox's own validation, and any rule you define supplements rather than replaces the built-in checks.
+
+## Validation rule types
+
+The `CustomValidator` class supports these constraint types:
+
+<CardGroup cols={2}>
+  <Card title="min / max" icon="arrow-up-down">
+    Enforce numeric bounds on a field value. Use for integer or decimal attributes.
+  </Card>
+  <Card title="min_length / max_length" icon="ruler">
+    Constrain the character length of a string field.
+  </Card>
+  <Card title="regex" icon="search">
+    Require the field value to match a regular expression pattern.
+  </Card>
+  <Card title="required / prohibited" icon="shield">
+    Force a field to have a value (`required: true`) or forbid it from having one (`prohibited: true`).
+  </Card>
+  <Card title="eq / neq" icon="equals">
+    Require the field value to equal (`eq`) or not equal (`neq`) a specific value.
+  </Card>
+</CardGroup>
+
+<Warning>
+  Custom validators supplement NetBox's built-in validation—they do not override it. Setting `prohibited: true` on a field that NetBox itself requires will not prevent NetBox from enforcing its own requirement.
+</Warning>
+
+## Defining rules with plain data
+
+For straightforward constraints that need no custom logic, define rules as a plain JSON-compatible mapping in your `configuration.py` under the `CUSTOM_VALIDATORS` key. Each key is a dotted `app.model` string; the value is a list of rule dictionaries.
+
+```python
+CUSTOM_VALIDATORS = {
+    "dcim.site": [
+        {
+            "name": {
+                "min_length": 5,
+                "max_length": 30,
+            }
+        }
+    ],
+    "dcim.device": [
+        {
+            "platform": {
+                "required": True,
+            }
+        }
+    ]
+}
+```
+
+### Referencing related object attributes
+
+Use a dotted path to validate an attribute on a related object. The following rule rejects any site assigned to the region named "New York":
+
+```python
+CUSTOM_VALIDATORS = {
+    "dcim.site": [
+        {
+            "region.name": {
+                "neq": "New York"
+            }
+        }
+    ]
+}
+```
+
+### Matching request parameters
+
+You can also match against the current HTTP request. The following rule restricts edits to a single user:
+
+```json
+{
+  "request.user.username": {
+    "eq": "admin"
+  }
+}
+```
+
+<Tip>
+  Use NetBox's [object-based permissions](/administration/authentication-permissions) to control who can edit objects. Reserve request-parameter validation for edge cases that permissions cannot express.
+</Tip>
+
+## Writing a custom validator class
+
+When the built-in rule types are not enough, subclass `CustomValidator` and override `validate()`. Call `self.fail()` to reject the object:
+
+```python
+from extras.validators import CustomValidator
+
+class ActiveSiteValidator(CustomValidator):
+
+    def validate(self, instance, request):
+        if instance.status == 'active' and not instance.description:
+            self.fail(
+                "Active sites must have a description.",
+                field='status',
+            )
+```
+
+The `validate()` method receives:
+
+- `instance` — the object being saved
+- `request` — the current HTTP request (may be `None` in non-request contexts)
+
+Passing `field` to `self.fail()` associates the error with that specific field in the form. Omitting it produces a non-field error.
+
+## Assigning validators to models
+
+You have three ways to attach a validator to a model in `CUSTOM_VALIDATORS`.
+
+<Tabs>
+  <Tab title="Plain data">
+    Use JSON-compatible dicts—no imports needed. Best for portability.
+
+    ```python
+    CUSTOM_VALIDATORS = {
+        "dcim.site": [
+            {
+                "name": {
+                    "min_length": 5,
+                    "max_length": 30,
+                }
+            }
+        ]
+    }
+    ```
+  </Tab>
+  <Tab title="Dotted path">
+    Reference your validator class by its Python import path relative to NetBox's working directory:
+
+    ```python
+    CUSTOM_VALIDATORS = {
+        'dcim.site': (
+            'my_validators.ActiveSiteValidator',
+        ),
+        'dcim.device': (
+            'my_validators.DevicePlatformValidator',
+        ),
+    }
+    ```
+  </Tab>
+  <Tab title="Direct import">
+    Import the class directly in `configuration.py` and pass instances:
+
+    ```python
+    from my_validators import ActiveSiteValidator, DevicePlatformValidator
+
+    CUSTOM_VALIDATORS = {
+        'dcim.site': (
+            ActiveSiteValidator(),
+        ),
+        'dcim.device': (
+            DevicePlatformValidator(),
+        ),
+    }
+    ```
+  </Tab>
+</Tabs>
+
+<Note>
+  Even if you only have one validator for a model, you must pass it as an iterable (a tuple or list), not a bare value.
+</Note>
+
+## Combining multiple rules
+
+You can mix plain-data rules and custom validator classes for the same model by listing them together:
+
+```python
+CUSTOM_VALIDATORS = {
+    "dcim.site": [
+        {
+            "name": {
+                "min_length": 5,
+                "regex": r"^[A-Z]{2}-[A-Z]{3}-\d{2}$",
+            }
+        },
+        "my_validators.ActiveSiteValidator",
+    ]
+}
+```
+
+Each rule in the list is evaluated in order. If any rule fails, NetBox rejects the save and returns the error to the user.

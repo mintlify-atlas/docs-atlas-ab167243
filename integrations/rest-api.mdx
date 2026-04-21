@@ -1,0 +1,401 @@
+---
+title: "NetBox REST API: Authentication, CRUD & Pagination"
+description: "Use NetBox's token-authenticated REST API to create, read, update, and delete network infrastructure objects with curl or any HTTP client."
+---
+
+NetBox exposes a full REST API at `/api/` that lets you read and write every object in the database — devices, IP addresses, prefixes, circuits, VLANs, and more. Every response is JSON, every write operation requires a bearer token, and interactive documentation is available on your running instance at `/api/schema/swagger-ui/`.
+
+## Authentication
+
+NetBox uses token-based authentication. You include the token in an `Authorization` header on every request.
+
+### Getting a token
+
+<Steps>
+  <Step title="Create a token in the UI">
+    Navigate to your user profile in the NetBox web interface and open **API Tokens**. Click **Add a token** — NetBox generates a random value automatically. Copy it immediately; the plaintext is never shown again.
+  </Step>
+  <Step title="Understand token versions">
+    NetBox v4.5+ issues **v2 tokens**, which are strongly preferred. A v2 token has a short key prefix and a separate plaintext value joined by a period. Legacy **v1 tokens** use only a plaintext value. Support for v1 tokens will be removed in a future release.
+  </Step>
+  <Step title="Provision a token via the API">
+    If you need to bootstrap token creation programmatically, POST your credentials to the provision endpoint. No existing token is required for this request.
+
+    ```bash
+    curl -X POST \
+      -H "Content-Type: application/json" \
+      -H "Accept: application/json; indent=4" \
+      https://netbox/api/users/tokens/provision/ \
+      --data '{"username": "hankhill", "password": "I<3C3H8"}'
+    ```
+
+    A new token object is returned with `write_enabled: true`.
+  </Step>
+</Steps>
+
+### Authorization header format
+
+<Tabs>
+  <Tab title="v2 token (recommended)">
+    ```bash
+    curl -H "Authorization: Bearer nbt_4F9DAouzURLb.zjebxBPzICiPbWz0Wtx0fTL7bCKXKGTYhNzkgC2S" \
+         -H "Accept: application/json; indent=4" \
+         https://netbox/api/dcim/sites/
+    ```
+  </Tab>
+  <Tab title="v1 token (legacy)">
+    ```bash
+    curl -H "Authorization: Token 9fc9b897abec9ada2da6aec9dbc34596293c9cb9" \
+         -H "Accept: application/json; indent=4" \
+         https://netbox/api/dcim/sites/
+    ```
+  </Tab>
+</Tabs>
+
+<Note>
+  Read-only endpoints may be accessible without a token if your administrator has configured `EXEMPT_VIEW_PERMISSIONS`. All write operations always require a valid token.
+</Note>
+
+<Warning>
+  Tokens cannot be retrieved after creation. Record the plaintext value securely the moment you create it. If lost, delete the token and create a new one.
+</Warning>
+
+### Token options
+
+<AccordionGroup>
+  <Accordion title="Write restriction">
+    Deselect **Write enabled** on a token to limit it to `GET` requests only. Use this for read-only integrations or monitoring scripts.
+  </Accordion>
+  <Accordion title="Client IP restriction">
+    Define one or more allowed IP prefixes on a token to reject requests from any source address outside those ranges. Useful for locking a token to a specific automation host.
+  </Accordion>
+  <Accordion title="Expiry">
+    Set an expiry timestamp on a token to grant temporary API access — for example, to an external contractor.
+  </Accordion>
+  <Accordion title="Creating tokens for other users">
+    Users with the `users.grant_token` permission can create tokens on behalf of other accounts via `POST /api/users/tokens/`. Use this capability with caution: the requestor gains access to the created token's plaintext.
+  </Accordion>
+</AccordionGroup>
+
+## Endpoint hierarchy
+
+All API paths live under `https://<hostname>/api/`, organized by Django application. The full tree is browsable in a web browser at `/api/`.
+
+<CardGroup cols={2}>
+  <Card title="IPAM" icon="network-wired">
+    `/api/ipam/ip-addresses/`  
+    `/api/ipam/prefixes/`  
+    `/api/ipam/vrfs/`  
+    `/api/ipam/vlans/`  
+    `/api/ipam/vlan-groups/`
+  </Card>
+  <Card title="DCIM" icon="server">
+    `/api/dcim/sites/`  
+    `/api/dcim/racks/`  
+    `/api/dcim/devices/`  
+    `/api/dcim/interfaces/`  
+    `/api/dcim/cables/`
+  </Card>
+  <Card title="Circuits" icon="circle-nodes">
+    `/api/circuits/providers/`  
+    `/api/circuits/circuits/`  
+    `/api/circuits/circuit-types/`
+  </Card>
+  <Card title="Virtualization" icon="desktop">
+    `/api/virtualization/clusters/`  
+    `/api/virtualization/virtual-machines/`  
+    `/api/virtualization/vminterfaces/`
+  </Card>
+  <Card title="VPN & Wireless" icon="lock">
+    `/api/vpn/tunnels/`  
+    `/api/vpn/l2vpns/`  
+    `/api/wireless/wireless-lans/`
+  </Card>
+  <Card title="Extras & Tenancy" icon="tags">
+    `/api/extras/tags/`  
+    `/api/extras/custom-fields/`  
+    `/api/tenancy/tenants/`  
+    `/api/tenancy/tenant-groups/`
+  </Card>
+</CardGroup>
+
+Each model has a **list endpoint** (e.g. `/api/dcim/devices/`) and a **detail endpoint** (e.g. `/api/dcim/devices/123/`). Always include the trailing slash — omitting it returns a 302 redirect.
+
+## CRUD operations
+
+### Retrieve objects
+
+<Tabs>
+  <Tab title="List">
+    ```bash
+    curl -s -X GET http://netbox/api/ipam/ip-addresses/ | jq '.'
+    ```
+
+    ```json
+    {
+      "count": 42031,
+      "next": "http://netbox/api/ipam/ip-addresses/?limit=50&offset=50",
+      "previous": null,
+      "results": [
+        {"id": 5618, "address": "192.0.2.1/24"},
+        {"id": 5619, "address": "192.0.2.2/24"}
+      ]
+    }
+    ```
+  </Tab>
+  <Tab title="Single object">
+    ```bash
+    curl -s -X GET http://netbox/api/ipam/ip-addresses/2954/ | jq '.'
+    ```
+
+    ```json
+    {
+      "id": 2954,
+      "url": "http://netbox/api/ipam/ip-addresses/2954/",
+      "address": "192.168.0.42/26",
+      "status": {"value": "active", "label": "Active"},
+      "assigned_object_type": "dcim.interface",
+      "assigned_object_id": 114771
+    }
+    ```
+  </Tab>
+</Tabs>
+
+### Create an object
+
+```bash
+curl -s -X POST \
+  -H "Authorization: Token $TOKEN" \
+  -H "Content-Type: application/json" \
+  http://netbox/api/ipam/prefixes/ \
+  --data '{"prefix": "192.0.2.0/24", "scope_type": "dcim.site", "scope_id": 6}' | jq '.'
+```
+
+The response body contains the full newly-created object including its assigned `id`.
+
+### Update an object
+
+Use `PATCH` to update only the fields you specify. Use `PUT` when you want to supply a complete object representation.
+
+```bash
+curl -s -X PATCH \
+  -H "Authorization: Token $TOKEN" \
+  -H "Content-Type: application/json" \
+  http://netbox/api/ipam/prefixes/18691/ \
+  --data '{"status": "reserved"}' | jq '.'
+```
+
+### Delete an object
+
+```bash
+curl -s -X DELETE \
+  -H "Authorization: Token $TOKEN" \
+  http://netbox/api/ipam/prefixes/18691/
+```
+
+A successful delete returns HTTP 204 with no body. Run `curl -v` to inspect the response code.
+
+## Bulk operations
+
+You can create, update, or delete multiple objects of the same type in a single request by passing a JSON array.
+
+<Tabs>
+  <Tab title="Bulk create">
+    ```bash
+    curl -X POST \
+      -H "Authorization: Token $TOKEN" \
+      -H "Content-Type: application/json" \
+      http://netbox/api/dcim/sites/ \
+      --data '[
+        {"name": "Site 1", "slug": "site-1", "region": {"name": "United States"}},
+        {"name": "Site 2", "slug": "site-2", "region": {"name": "United States"}},
+        {"name": "Site 3", "slug": "site-3", "region": {"name": "United States"}}
+      ]'
+    ```
+  </Tab>
+  <Tab title="Bulk update">
+    ```bash
+    curl -s -X PATCH \
+      -H "Authorization: Token $TOKEN" \
+      -H "Content-Type: application/json" \
+      http://netbox/api/dcim/sites/ \
+      --data '[{"id": 10, "status": "active"}, {"id": 11, "status": "active"}]'
+    ```
+  </Tab>
+  <Tab title="Bulk delete">
+    ```bash
+    curl -s -X DELETE \
+      -H "Authorization: Token $TOKEN" \
+      -H "Content-Type: application/json" \
+      http://netbox/api/dcim/sites/ \
+      --data '[{"id": 10}, {"id": 11}, {"id": 12}]'
+    ```
+  </Tab>
+</Tabs>
+
+<Warning>
+  Bulk operations are all-or-nothing. If any single object fails validation or has a dependency conflict, the entire operation is aborted and no objects are modified.
+</Warning>
+
+## Filtering and field selection
+
+### Filter by query parameters
+
+Append filter parameters to the list endpoint URL. You can combine multiple filters:
+
+```bash
+# All interfaces on device ID 123, sorted newest-first
+GET /api/dcim/interfaces/?device_id=123&ordering=-created
+
+# Sites created by a specific request ID
+GET /api/dcim/sites/?created_by_request=e39c84bc-f169-4d5f-bc1c-94487a1b18b5
+```
+
+### Select specific fields
+
+Use `fields` to return only the columns you need. This reduces query complexity and improves performance significantly on large result sets.
+
+```bash
+GET /api/dcim/sites/?fields=id,name,status,region
+```
+
+Use `omit` to exclude specific fields (introduced in v4.5.2):
+
+```bash
+GET /api/dcim/sites/?omit=circuit_count,device_count,virtualmachine_count
+```
+
+<Note>
+  `fields` and `omit` are mutually exclusive. If you pass both, `fields` takes precedence.
+</Note>
+
+### Brief format
+
+Add `?brief=true` to any list or detail endpoint to receive a minimal representation with only identifying fields:
+
+```bash
+GET /api/ipam/prefixes/13980/?brief=true
+```
+
+```json
+{
+  "id": 13980,
+  "url": "http://netbox/api/ipam/prefixes/13980/",
+  "display": "192.0.2.0/24",
+  "prefix": "192.0.2.0/24",
+  "description": "Example prefix",
+  "_depth": 0
+}
+```
+
+### Excluding config context
+
+Devices and virtual machines include rendered configuration context by default. To skip it and improve performance on large result sets:
+
+```bash
+GET /api/dcim/devices/?exclude=config_context
+```
+
+## Pagination
+
+List responses include `count`, `next`, `previous`, and `results`. The default page size is set by `PAGINATE_COUNT` (default 50). Override it per-request with `limit` and `offset`:
+
+```bash
+# Page 1: items 1–100
+GET /api/dcim/devices/?limit=100
+
+# Page 2: items 101–200
+GET /api/dcim/devices/?limit=100&offset=100
+```
+
+The maximum page size is controlled by `MAX_PAGE_SIZE` (default 1000). Setting it to `0` removes the limit, allowing `?limit=0` to return all matching records in one request.
+
+<Warning>
+  Removing the page size limit can produce extremely large responses and strain the database. Use it only when you know the result set is manageable.
+</Warning>
+
+## Related objects and generic relations
+
+When writing objects, you can reference related objects either by numeric ID or by a set of uniquely identifying attributes:
+
+<Tabs>
+  <Tab title="By ID">
+    ```json
+    {
+      "name": "MyNewDevice",
+      "rack": 123
+    }
+    ```
+  </Tab>
+  <Tab title="By attributes">
+    ```json
+    {
+      "name": "MyNewDevice",
+      "rack": {
+        "site": {"name": "Equinix DC6"},
+        "name": "R204"
+      }
+    }
+    ```
+  </Tab>
+</Tabs>
+
+For **generic relations** (fields that can point to multiple model types, such as `assigned_object` on IP addresses), provide both the content type and the object ID:
+
+```bash
+curl -X POST \
+  -H "Authorization: Token $TOKEN" \
+  -H "Content-Type: application/json" \
+  http://netbox/api/ipam/ip-addresses/ \
+  --data '{
+    "address": "192.0.2.1/24",
+    "assigned_object_type": "dcim.interface",
+    "assigned_object_id": 69023
+  }'
+```
+
+## Changelog messages
+
+You can attach a human-readable message to any create, update, or delete operation by including a `changelog_message` field in the request body:
+
+```bash
+curl -s -X POST \
+  -H "Authorization: Token $TOKEN" \
+  -H "Content-Type: application/json" \
+  http://netbox/api/dcim/sites/ \
+  --data '{
+    "name": "Site A",
+    "slug": "site-a",
+    "changelog_message": "Adding a site for ticket #4137"
+  }'
+```
+
+## Uploading files
+
+File uploads (such as image attachments) use multipart form encoding rather than JSON. Use `-F` flags in curl:
+
+```bash
+curl -X POST \
+  -H "Authorization: Token $TOKEN" \
+  -H "Accept: application/json; indent=4" \
+  -F "object_type=dcim.site" \
+  -F "object_id=2" \
+  -F "name=attachment1.png" \
+  -F "image=@local_file.png" \
+  http://netbox/api/extras/image-attachments/
+```
+
+## HTTP response headers
+
+<AccordionGroup>
+  <Accordion title="API-Version">
+    Every response includes an `API-Version` header matching the installed NetBox version (e.g. `4.5` for NetBox v4.5.x).
+  </Accordion>
+  <Accordion title="X-Request-ID">
+    Every response includes a unique `X-Request-ID`. Use it to correlate API requests with change log entries:
+
+    ```bash
+    GET /api/extras/object-changes/?request_id=e39c84bc-f169-4d5f-bc1c-94487a1b18b5
+    ```
+  </Accordion>
+</AccordionGroup>

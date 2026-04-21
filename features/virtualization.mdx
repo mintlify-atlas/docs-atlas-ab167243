@@ -1,0 +1,114 @@
+---
+title: "Virtualization: Clusters, VMs, and Virtual Interfaces"
+description: "Model virtual machines and clusters alongside physical infrastructure in NetBox, assigning IP addresses, VLANs, and resources to VMs just like physical devices."
+---
+
+NetBox models virtual infrastructure — clusters, virtual machines, and virtual interfaces — as first-class objects that sit alongside physical devices. IP addresses, VLANs, and services work the same way for a VM as for a physical device, giving you a unified view of your entire network regardless of whether the endpoint is hardware or software.
+
+## Object hierarchy
+
+```
+ClusterGroup  →  Cluster  →  VirtualMachine  →  VMInterface
+ClusterType   ↗             ↑
+                         Platform
+```
+
+A **cluster group** is an optional organizational container for related clusters — useful when you manage multiple environments (production, staging, DR) or multiple data centers. A **cluster type** identifies the hypervisor or virtualization technology in use (e.g., VMware vSphere, KVM, Nutanix, Proxmox VE). Both types and groups are user-defined.
+
+## Clusters
+
+A cluster is one or more physical host devices on which virtual machines run. Every cluster must be assigned a cluster type and an operational status. Optionally, assign the cluster to a group, a site, or a specific location within a site.
+
+You can designate one or more of your physical devices as hosts for a cluster. This step is optional but recommended — it creates the link between your virtual inventory and the physical hardware documented in the DCIM module.
+
+```
+Cluster: PROD-VSPHERE-01
+  Type: VMware vSphere
+  Group: Production DC
+  Site: DC1 / Row B
+  Hosts:
+    - esxi-01 (device)
+    - esxi-02 (device)
+    - esxi-03 (device)
+```
+
+## Virtual machines
+
+A virtual machine (VM) is a virtualized compute instance. VMs behave like devices in most respects — they can have interfaces, IP addresses, services, tags, and custom fields — but they have no physical attributes and their interfaces cannot be connected via cables.
+
+### Resource allocation
+
+Each VM can document its allocated compute resources:
+
+| Field | Description |
+|---|---|
+| `vcpus` | Number of virtual CPUs (decimal, e.g., 2 or 0.5) |
+| `memory` | RAM in megabytes |
+| `disk` | Primary disk size in gigabytes |
+
+These fields are informational; NetBox does not enforce resource limits or track capacity automatically.
+
+### VM status and platform
+
+Assign each VM an operational status (Active, Staged, Offline, Decommissioning, etc.) and optionally a **platform** to record the guest operating system. Platform is shared with the DCIM module, so the same "Ubuntu 22.04" or "Junos 22.2" platform object appears on both physical and virtual devices.
+
+## VM interfaces and IP assignment
+
+Each VM can have one or more **VMInterface** objects, representing virtual network adapters. VM interfaces support:
+
+- 802.1Q mode (access, tagged, tagged-all) with VLAN assignments
+- MAC address
+- MTU
+- Parent interface (for modelling subinterfaces/VLANs)
+- IP address assignments (IPv4 and IPv6)
+
+<Tabs>
+  <Tab title="Assigning an IP to a VM interface">
+```
+VirtualMachine: web-01
+  VMInterface: eth0
+    Mode: Access
+    Untagged VLAN: VLAN 100 (Production)
+    IP Address: 10.0.100.50/24 (primary IPv4)
+
+  VMInterface: eth1
+    Mode: Tagged
+    Tagged VLANs: VLAN 200, VLAN 300
+    IP Address: 10.0.200.1/24
+```
+  </Tab>
+  <Tab title="Subinterface example">
+```
+VMInterface: eth0        (parent)
+VMInterface: eth0.100    (child, VLAN 100 untagged)
+VMInterface: eth0.200    (child, VLAN 200 untagged)
+```
+  </Tab>
+</Tabs>
+
+<Tip>
+Designate one IP address as a VM's **primary IPv4** and one as its **primary IPv6** address. These are used by integrations and displayed prominently in the UI to identify the VM on the network.
+</Tip>
+
+## Relationship to physical hosts
+
+When a VM is assigned to a cluster that has designated host devices, you can also assign the VM to a specific host device within that cluster. This lets you answer questions like "which physical server is this VM running on?" and "what is the combined IP footprint of esxi-02?"
+
+<Note>
+NetBox documents the relationship between VMs and physical hosts; it does not perform live discovery or synchronize with your hypervisor's API automatically. Use NetBox's REST API or a plugin (such as netbox-napalm-plugin or a custom integration) to synchronize VM inventory from your virtualization platform.
+</Note>
+
+<CardGroup cols={2}>
+  <Card title="Devices and cabling" icon="plug" href="/features/devices-cabling">
+    Document the physical hosts that your clusters run on.
+  </Card>
+  <Card title="IPAM" icon="network-wired" href="/features/ipam">
+    Assign prefixes and IP addresses to VM interfaces.
+  </Card>
+  <Card title="Circuits" icon="circle-nodes" href="/features/circuits">
+    Associate provider connectivity with the sites hosting your clusters.
+  </Card>
+  <Card title="Wireless" icon="wifi" href="/features/wireless">
+    Model wireless LANs that serve both physical and virtual endpoints.
+  </Card>
+</CardGroup>

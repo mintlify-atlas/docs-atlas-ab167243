@@ -1,0 +1,131 @@
+---
+title: "Event Rules: Automate Responses to Object Changes in NetBox"
+description: "Configure event rules to automatically send webhooks, run custom scripts, or generate notifications whenever NetBox objects are created, updated, or deleted."
+---
+
+Event rules let NetBox react automatically when something changes. When a device's status flips to active, NetBox can call a webhook to register it in your monitoring system. When a prefix gets deleted, NetBox can run a script to clean up related DNS records. You configure which objects and which events trigger the rule, add optional conditions to filter out irrelevant changes, and attach the action to take.
+
+Each event rule must target at least one object type and at least one event (create, update, or delete).
+
+## Action types
+
+<CardGroup cols={2}>
+  <Card title="Webhook" icon="webhook">
+    Send an HTTP POST request to a configured URL. Include object data in the body so the receiving system knows what changed.
+  </Card>
+  <Card title="Custom script" icon="code">
+    Execute a NetBox custom script in response to the event. The script receives the event context automatically.
+  </Card>
+  <Card title="Notification" icon="bell">
+    Generate a user notification visible inside NetBox. Useful for alerting operators without calling external systems.
+  </Card>
+</CardGroup>
+
+## Creating an event rule
+
+<Steps>
+  <Step title="Open event rules">
+    Navigate to **Customization > Event Rules** and click **Add**.
+  </Step>
+  <Step title="Select object types">
+    Choose one or more NetBox object types to watch—for example, `dcim > device` or `ipam > prefix`.
+  </Step>
+  <Step title="Choose trigger events">
+    Check the events that should fire the rule: **Object created**, **Object updated**, and/or **Object deleted**.
+  </Step>
+  <Step title="Add conditions (optional)">
+    Enter a JSON conditions block to filter which objects trigger the rule. Leave it empty to trigger on every matching event.
+  </Step>
+  <Step title="Attach an action">
+    Select the action type (webhook, script, or notification) and configure it. For webhooks, choose a configured webhook object. For scripts, choose the script to execute.
+  </Step>
+</Steps>
+
+## Conditional filtering
+
+Use the **Conditions** field to restrict when an event rule fires. The condition is expressed as a JSON object using NetBox's conditional logic format. For example, to fire only when a device's status becomes `active`:
+
+```json
+{
+  "and": [
+    {
+      "attr": "status.value",
+      "value": "active"
+    }
+  ]
+}
+```
+
+Combine multiple conditions using `and` or `or`:
+
+```json
+{
+  "and": [
+    {
+      "attr": "status.value",
+      "value": "active"
+    },
+    {
+      "attr": "site.name",
+      "value": "New York"
+    }
+  ]
+}
+```
+
+<AccordionGroup>
+  <Accordion title="Matching on a nested attribute">
+    Use dot notation to reference attributes on related objects. `status.value` accesses the raw choice value of the status field, while `status.label` accesses its display label.
+  </Accordion>
+  <Accordion title="Using 'or' logic">
+    Replace the top-level `and` key with `or` to fire if any condition matches:
+
+    ```json
+    {
+      "or": [
+        { "attr": "status.value", "value": "active" },
+        { "attr": "status.value", "value": "staged" }
+      ]
+    }
+    ```
+  </Accordion>
+  <Accordion title="Leaving conditions empty">
+    Omit the conditions field or leave it blank to trigger the rule on every event for the selected object types and event types.
+  </Accordion>
+</AccordionGroup>
+
+## Event processing
+
+When NetBox detects a change, it places the resulting event into a Redis queue rather than processing it inline. This means the user's request completes without waiting for webhooks or scripts to finish. The background `rqworker` process reads from the queue and executes each action.
+
+<Note>
+  You can inspect the current event queue and any failed events under **System > Background Tasks**. Retrying or canceling failed events is possible from there.
+</Note>
+
+## Webhooks
+
+A webhook event rule calls a configured webhook endpoint. The request body contains a serialized representation of the object that changed, along with the event type and a timestamp. Configure your webhook under **Integrations > Webhooks** before assigning it to an event rule.
+
+```json
+{
+  "event": "updated",
+  "timestamp": "2024-01-15T14:30:00Z",
+  "model": "device",
+  "data": {
+    "id": 42,
+    "name": "core-rtr-01",
+    "status": {
+      "value": "active",
+      "label": "Active"
+    }
+  }
+}
+```
+
+## Custom scripts as actions
+
+When an event rule triggers a script, NetBox passes the event context to the script's execution environment. This lets the script read which object changed and what the new values are.
+
+<Tip>
+  Combine event rules with custom scripts when a webhook alone is not enough—for example, when you need to look up related objects in NetBox, perform conditional logic, or update multiple records in response to a single change.
+</Tip>

@@ -1,0 +1,316 @@
+---
+title: "NetBox Configuration Reference: configuration.py Settings"
+description: "Set required parameters, database and Redis connections, security options, and system settings in NetBox's configuration.py to control runtime behavior."
+---
+
+NetBox reads all of its runtime settings from a single Python file: `$INSTALL_ROOT/netbox/netbox/configuration.py`. You define parameters there before starting NetBox for the first time, and you can update them at any time — changes take effect after restarting the WSGI service. A handful of settings can also be changed live through the admin UI without a restart; those are called dynamic configuration parameters.
+
+<Note>
+Copy `configuration_example.py` to `configuration.py` as your starting point. NetBox will not start without a configuration file present.
+</Note>
+
+## Applying configuration changes
+
+After editing `configuration.py`, restart the NetBox service to load the new values:
+
+```bash
+sudo systemctl restart netbox
+```
+
+Dynamic configuration parameters (managed under **Admin > System > Configuration History**) take effect immediately without a restart. If you also define a dynamic parameter in `configuration.py`, the file value takes precedence and prevents UI overrides.
+
+## Required parameters
+
+These four parameters must be set before NetBox will start.
+
+<AccordionGroup>
+  <Accordion title="ALLOWED_HOSTS">
+    A list of valid hostnames and IP addresses that NetBox will accept requests for. This protects against HTTP Host header attacks and also sets `CSRF_TRUSTED_ORIGINS`.
+
+    ```python
+    ALLOWED_HOSTS = ['netbox.example.com', '192.0.2.123']
+    ```
+
+    Each value must be a string. If you are behind a reverse proxy, list the proxy's public hostname — not the internal server address — because NetBox honors the `X-Forwarded-Host` header by default.
+
+    <Warning>
+    Using `ALLOWED_HOSTS = ['*']` disables host validation entirely. Only do this in a controlled environment where you accept the security risk.
+    </Warning>
+  </Accordion>
+
+  <Accordion title="DATABASES">
+    Connection details for one or more PostgreSQL databases. NetBox requires at least a `default` entry. The deprecated `DATABASE` (singular) parameter is removed in a future release — use `DATABASES` instead.
+
+    ```python
+    DATABASES = {
+        'default': {
+            'ENGINE': 'django.db.backends.postgresql',
+            'NAME': 'netbox',
+            'USER': 'netbox',
+            'PASSWORD': 'J5brHrAXFLQSif0K',
+            'HOST': 'localhost',
+            'PORT': '',            # blank = default 5432
+            'CONN_MAX_AGE': 300,   # persistent connection lifetime in seconds
+        }
+    }
+    ```
+
+    Required keys per database entry: `NAME`, `USER`, `PASSWORD`, `HOST`, `PORT`, `CONN_MAX_AGE`, and `ENGINE`. The `ENGINE` value must be a PostgreSQL-compatible backend; the default is `django.db.backends.postgresql`.
+  </Accordion>
+
+  <Accordion title="REDIS">
+    Connection details for Redis, which NetBox uses for background task queuing and caching. You must define separate `tasks` and `caching` subsections.
+
+    ```python
+    REDIS = {
+        'tasks': {
+            'HOST': 'localhost',
+            'PORT': 6379,
+            'PASSWORD': '',
+            'DATABASE': 0,
+            'SSL': False,
+        },
+        'caching': {
+            'HOST': 'localhost',
+            'PORT': 6379,
+            'PASSWORD': '',
+            'DATABASE': 1,
+            'SSL': False,
+        }
+    }
+    ```
+
+    <Warning>
+    Use different database numbers for `tasks` and `caching`. Sharing the same Redis database number can cause background tasks to be lost when the cache is flushed.
+    </Warning>
+
+    **Redis Sentinel** (for high availability) replaces `HOST` and `PORT` with `SENTINELS`, `SENTINEL_SERVICE`, and `SENTINEL_TIMEOUT`.
+
+    **UNIX socket** connections use the `URL` key instead of individual host/port keys:
+
+    ```python
+    REDIS = {
+        'tasks':   {'URL': 'unix:///run/redis-netbox/redis.sock?db=0'},
+        'caching': {'URL': 'unix:///run/redis-netbox/redis.sock?db=1'},
+    }
+    ```
+
+    For TLS client certificates or custom cipher configuration, add a `KWARGS` dictionary to pass extra parameters directly to the Redis client.
+  </Accordion>
+
+  <Accordion title="SECRET_KEY">
+    A secret string used to sign cookies and generate cryptographic hashes. It must be at least 50 characters long and contain a mix of letters, digits, and symbols.
+
+    ```python
+    SECRET_KEY = 'r&9#2d!qslk^84c...'  # generate with generate_secret_key.py
+    ```
+
+    Generate a suitable value using the bundled helper:
+
+    ```bash
+    python $INSTALL_ROOT/netbox/generate_secret_key.py
+    ```
+
+    <Warning>
+    Never commit `SECRET_KEY` to version control. Changing it invalidates all active user sessions. In a multi-node deployment, every node must share the same key.
+    </Warning>
+  </Accordion>
+</AccordionGroup>
+
+## API token peppers
+
+`API_TOKEN_PEPPERS` (introduced in v4.5) enables v2 API tokens, which are stored as hashed values on the server. Define at least one pepper before creating a v2 token:
+
+```python
+API_TOKEN_PEPPERS = {
+    1: 'kp7ht*76fiQAhUi5dHfASLlYUE_S^gI^(7J^K5M!LfoH@vl&b_',
+}
+```
+
+Peppers must be at least 50 characters. Treat them with the same sensitivity as `SECRET_KEY`. Without this parameter defined, v2 API tokens remain unavailable (NetBox will still run).
+
+## Security settings
+
+<AccordionGroup>
+  <Accordion title="LOGIN_REQUIRED">
+    Default: `True`
+
+    When `True`, unauthenticated users are redirected to the login page for every request. Set to `False` only if you intentionally want anonymous read access.
+  </Accordion>
+
+  <Accordion title="LOGIN_TIMEOUT">
+    Default: `1209600` (14 days)
+
+    The lifetime in seconds of the session cookie issued at login. Pair with `LOGIN_PERSISTENCE = True` to reset the timer on each valid request, allowing active users to stay logged in indefinitely.
+  </Accordion>
+
+  <Accordion title="AUTH_PASSWORD_VALIDATORS">
+    Enforces password complexity rules when users create or update passwords. The defaults require a minimum of 12 characters with at least one uppercase letter, one lowercase letter, and one digit:
+
+    ```python
+    AUTH_PASSWORD_VALIDATORS = [
+        {
+            'NAME': 'django.contrib.auth.password_validation.MinimumLengthValidator',
+            'OPTIONS': {'min_length': 12},
+        },
+        {
+            'NAME': 'utilities.password_validation.AlphanumericPasswordValidator',
+        },
+    ]
+    ```
+
+    Set to `[]` to disable all validators (not recommended).
+  </Accordion>
+
+  <Accordion title="EXEMPT_VIEW_PERMISSIONS">
+    Default: `[]`
+
+    A list of models that any user — including unauthenticated users — can view, bypassing the normal permissions check. Use `<app>.<model>` format:
+
+    ```python
+    EXEMPT_VIEW_PERMISSIONS = [
+        'dcim.site',
+        'dcim.region',
+        'ipam.prefix',
+    ]
+    ```
+
+    Set to `['*']` to exempt all models from view permission enforcement.
+  </Accordion>
+
+  <Accordion title="CORS and CSRF settings">
+    **`CORS_ORIGIN_ALLOW_ALL`** — Set to `True` to accept cross-origin API requests from any origin (default: `False`).
+
+    **`CORS_ORIGIN_WHITELIST`** — List of exact origins permitted for CORS requests:
+
+    ```python
+    CORS_ORIGIN_WHITELIST = ['https://dashboard.example.com']
+    ```
+
+    **`CSRF_COOKIE_SECURE`** / **`SESSION_COOKIE_SECURE`** — Set both to `True` when NetBox is served exclusively over HTTPS to mark the cookies as secure-only.
+
+    **`SECURE_SSL_REDIRECT`** — Set to `True` to redirect all HTTP requests to HTTPS. Ensure your reverse proxy forwards the scheme correctly before enabling this; a misconfigured proxy will cause a redirect loop.
+  </Accordion>
+
+  <Accordion title="DEFAULT_PERMISSIONS">
+    Defines object permissions automatically applied to every authenticated user, regardless of explicit permission assignments. The default grants all users the ability to manage their own API tokens:
+
+    ```python
+    DEFAULT_PERMISSIONS = {
+        'users.view_token':   ({'user': '$user'},),
+        'users.add_token':    ({'user': '$user'},),
+        'users.change_token': ({'user': '$user'},),
+        'users.delete_token': ({'user': '$user'},),
+    }
+    ```
+
+    <Warning>
+    Setting a custom value entirely replaces the defaults above. Copy the default token permissions into your custom mapping if you want to retain them.
+    </Warning>
+  </Accordion>
+</AccordionGroup>
+
+## System settings
+
+<Tabs>
+  <Tab title="Locale and display">
+    | Parameter | Default | Description |
+    |---|---|---|
+    | `TIME_ZONE` | `"UTC"` | Time zone for all date/time display. Use a [tz database name](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones). |
+    | `DEFAULT_LANGUAGE` | `"en-us"` | Preferred language locale for requests that don't specify one. |
+    | `TRANSLATION_ENABLED` | `True` | Enable UI language translation. |
+    | `HOSTNAME` | System hostname | Name displayed in the UI to identify which server is running. |
+    | `BASE_PATH` | `None` | URL prefix when NetBox is not at the root path (e.g., `netbox/`). |
+  </Tab>
+  <Tab title="Storage">
+    By default NetBox stores uploaded media (image attachments, scripts) on the local filesystem. Configure `STORAGES` to use a remote backend such as S3:
+
+    ```python
+    STORAGES = {
+        'default': {
+            'BACKEND': 'storages.backends.s3.S3Storage',
+            'OPTIONS': {
+                'bucket_name': 'netbox',
+                'access_key': 'AKIAIOSFODNN7EXAMPLE',
+                'secret_key': 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+                'region_name': 'us-east-1',
+                'endpoint_url': 'https://s3.example.com',
+                'location': 'media/',
+            },
+        },
+        # ... staticfiles and scripts keys
+    }
+    ```
+
+    <Note>
+    NetBox does not automatically detect environment variables for storage backends. Read them explicitly with `os.environ.get()` inside `configuration.py` if you need to avoid hardcoding credentials.
+    </Note>
+
+    Set `MEDIA_ROOT` to a custom path if you want to relocate the local media directory. The defaults are:
+
+    - `MEDIA_ROOT` → `$INSTALL_ROOT/netbox/media/`
+    - `REPORTS_ROOT` → `$INSTALL_ROOT/netbox/reports/`
+    - `SCRIPTS_ROOT` → `$INSTALL_ROOT/netbox/scripts/`
+  </Tab>
+  <Tab title="Email">
+    NetBox can send email for critical error notifications and logging alerts. Configure the `EMAIL` parameter:
+
+    ```python
+    EMAIL = {
+        'SERVER': 'smtp.example.com',
+        'PORT': 587,
+        'USERNAME': 'netbox@example.com',
+        'PASSWORD': 'smtp-password',
+        'USE_TLS': True,
+        'FROM_EMAIL': 'noreply@example.com',
+        'TIMEOUT': 10,
+    }
+    ```
+
+    `USE_SSL` and `USE_TLS` are mutually exclusive. Test your configuration from the NetBox shell:
+
+    ```python
+    from django.core.mail import send_mail
+    send_mail('Test', 'Body', 'noreply@example.com', ['ops@example.com'], fail_silently=False)
+    ```
+  </Tab>
+  <Tab title="Proxies and networking">
+    Define outbound HTTP proxies for webhook delivery and other external requests:
+
+    ```python
+    HTTP_PROXIES = {
+        'http':  'http://proxy.example.com:3128',
+        'https': 'http://proxy.example.com:3128',
+    }
+    ```
+
+    For air-gapped deployments with no internet access, set `ISOLATED_DEPLOYMENT = True` to disable features that require internet connectivity (use `HTTP_PROXIES` instead when a proxy is available).
+  </Tab>
+</Tabs>
+
+## Miscellaneous parameters
+
+<CardGroup cols={2}>
+  <Card title="Changelog retention" icon="clock">
+    `CHANGELOG_RETENTION` (default: `90` days) — how long NetBox keeps object change records. Set to `0` to retain indefinitely, but schedule periodic cleanup to prevent unbounded database growth.
+  </Card>
+  <Card title="Job retention" icon="database">
+    `JOB_RETENTION` (default: `90` days) — how long script and report results are kept. Same cautions apply as for changelog retention.
+  </Card>
+  <Card title="Maintenance mode" icon="wrench">
+    `MAINTENANCE_MODE` — displays a banner on every page and stops recording user last-active timestamps, allowing logins while the database is read-only.
+  </Card>
+  <Card title="Page size limits" icon="list">
+    `MAX_PAGE_SIZE` (default: `1000`) — caps the number of objects returned in a single page for the UI, REST API, and GraphQL API. Set to `0` or `None` to remove the cap.
+  </Card>
+  <Card title="Global uniqueness" icon="fingerprint">
+    `ENFORCE_GLOBAL_UNIQUE` (default: `True`) — prevents duplicate prefixes and IP addresses in the global routing table (outside any VRF).
+  </Card>
+  <Card title="Prometheus metrics" icon="chart-line">
+    `METRICS_ENABLED` (default: `False`) — exposes a Prometheus-compatible metrics endpoint at `/metrics`. Enable this when you are scraping NetBox with a Prometheus instance.
+  </Card>
+</CardGroup>
+
+<Tip>
+Dynamic parameters — including `CHANGELOG_RETENTION`, `JOB_RETENTION`, `MAINTENANCE_MODE`, `MAX_PAGE_SIZE`, `ENFORCE_GLOBAL_UNIQUE`, and banner settings — can be changed in **Admin > System > Configuration History** without restarting NetBox. Define them in `configuration.py` only when you want to lock the value and prevent UI overrides.
+</Tip>
